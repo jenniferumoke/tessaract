@@ -2,7 +2,7 @@ import base64
 import json
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from ..adapter import (
     Adapter,
@@ -12,7 +12,8 @@ from ..adapter import (
     CacheParamsProtocol,
     ReasoningParamsProtocol,
     UserMessageProtocol,
-    SystemPromptProtocol
+    SystemPromptProtocol,
+    PortableShellForm,
 )
 
 from ...errors import APIConnectionError, APIError, APITimeoutError, UnsupportedToolOptionError, retry_after_seconds
@@ -64,6 +65,9 @@ from ...types.streaming.event_types import (
     TextDeltaEvent,
     ToolCallStartedEvent,
 )
+
+if TYPE_CHECKING:
+    from ...tools import Tool
 
 # Anthropic requires max_tokens on every request. This is sent when the caller doesn't set one.
 # It stays below the SDK's limit for non-streaming requests (about 21k tokens without a custom timeout).
@@ -177,6 +181,23 @@ class AnthropicAdapter(Adapter):
         return {
             "role": "assistant",
             "content": [{"type": "tool_use", "id": item.call_id, "name": item.name, "input": item.arguments}],
+        }
+
+    def portable_shell_form(self, item: ShellCallOutputItem, tools: Sequence["Tool"]) -> PortableShellForm:
+        '''A native bash tool_use block when the request offers a local ShellTool, else a "shell" function call.'''
+        return "shell" if self._offers_local_shell(tools) else "function"
+
+    def map_portable_shell_call(self, item: ShellCallOutputItem, form: PortableShellForm) -> dict[str, Any]:
+        '''As the base, or a tool_use block for the bash tool. Bash takes one command, so several commands
+            (OpenAI) are sent on separate lines and run one after another, as OpenAI runs them.
+        '''
+        if form != "shell":
+            return super().map_portable_shell_call(item, form)
+
+        tool_input: dict[str, Any] = {"restart": True} if item.restart else {"command": "\n".join(item.commands)}
+        return {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": item.call_id, "name": "bash", "input": tool_input}],
         }
 
     def _block_param(self, block) -> dict:

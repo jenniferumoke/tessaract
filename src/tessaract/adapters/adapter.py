@@ -1,6 +1,6 @@
 import sys
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from typing_extensions import Protocol
 
@@ -104,6 +104,12 @@ class ReasoningProtocol(Protocol):
     type: Literal["reasoning"] = "reasoning"
     text: str | None = None
 
+# the function a client-executed shell call from another provider becomes, when it isn't sent as a native shell call
+PORTABLE_SHELL_FUNCTION = "shell"
+
+PortableShellForm: TypeAlias = Literal["shell", "function"]
+
+
 class Adapter:
     # the provider a ProviderTool must be written for to be sent through this adapter
     provider_name: str
@@ -134,13 +140,67 @@ class Adapter:
         '''A function call another provider's model made, from its canonical fields alone.'''
         raise NotImplementedError("not yet implemented...")
 
-    def map_foreign_item(self, item: AssistantMessage | OutputItem) -> Any | None:
+    def portable_shell_form(self, item: ShellCallOutputItem, tools: Sequence["Tool"]) -> PortableShellForm:
+        '''How a client-executed shell call another provider's model made is sent to this provider.
+
+            "shell" sends it as this provider's own client shell call, which needs a provider with one and a local
+            ShellTool in the request, so the model sees the tool it called. "function" sends it as a call to a
+            function named "shell" with {"commands": [...]} (or {"restart": true}), and its ShellToolResult as
+            that function's result. The base always picks "function"; OpenAI and Anthropic pick "shell" when
+            they can.
+        '''
+        return "function"
+
+    def map_portable_shell_call(self, item: ShellCallOutputItem, form: PortableShellForm) -> Any:
+        '''A client-executed shell call another provider's model made, from its canonical fields alone.
+
+            The call id is kept, as for function calls, so the call's ShellToolResult still answers it.
+        '''
+        if form == "shell":
+            raise NotImplementedError(f"{self.provider_name} has no client shell call to send this as.")
+
+        arguments: dict[str, Any] = {"restart": True} if item.restart else {"commands": list(item.commands)}
+        return self.map_portable_function_call(FunctionCallOutputItem(
+            raw=None, call_id=item.call_id, name=PORTABLE_SHELL_FUNCTION, arguments=arguments, provider=item.provider,
+        ))
+
+    def map_portable_shell_result(self, item: "ShellToolResult", form: PortableShellForm) -> Any:
+        '''The ShellToolResult for a shell call sent with map_portable_shell_call, in the same form.
+
+            In the "function" form the result is a function result holding one {"stdout", "stderr", "exit_code"}
+            object per command ("timed_out": true instead of an exit code when a command timed out), or
+            "tool has been restarted." after a restart.
+        '''
+        if form == "shell":
+            return self.map_shell_tool_result(item)
+
+        from ..types.input_types import FunctionToolResult
+
+        result: Any = [
+            {"stdout": output.stdout, "stderr": output.stderr, "timed_out": True}
+            if output.timed_out
+            else {"stdout": output.stdout, "stderr": output.stderr, "exit_code": output.exit_code}
+            for output in item.output
+        ] or "tool has been restarted."
+
+        # provider_options holds native shell result fields, which a function result doesn't take
+        return self.map_tool_result(
+            FunctionToolResult(call_id=item.call_id, result=result, is_error=item.is_error, cache=item.cache)
+        )
+
+    def map_foreign_item(
+        self, item: AssistantMessage | OutputItem, tools: Sequence["Tool"] = (),
+    ) -> Any | None:
         '''An item another provider produced, in a form this provider accepts, or None to leave it out.
 
-            Native payloads (raw) only work on the provider that produced them, so text and function calls are
-            rebuilt from their canonical fields. Reasoning, server tool calls and provider-only items have no
-            portable form and are left out. Raises HistoryConversionError for a call your code answered with a
-            result that this provider can't take, such as a computer use call.
+            Native payloads (raw) only work on the provider that produced them, so text, function calls and
+            shell calls your code ran (a local ShellTool) are rebuilt from their canonical fields. A shell call
+            becomes this provider's own client shell call when it has one and tools offers a local ShellTool,
+            and otherwise a call to a function named "shell"; see portable_shell_form. Its ShellToolResult is
+            then sent in the same form, by Tessaract.send. Reasoning, server tool calls (including shell calls
+            the provider ran in its container) and provider-only items have no portable form and are left out.
+            Raises HistoryConversionError for a call your code answered with a result that this provider can't
+            take: a computer use call.
         '''
         if isinstance(item, AssistantMessage | TextOutputItem):
             parts = [item] if isinstance(item, TextOutputItem) else item.content
@@ -151,14 +211,15 @@ class Adapter:
         if isinstance(item, FunctionCallOutputItem):
             return self.map_portable_function_call(item)
 
+        if isinstance(item, ShellCallOutputItem) and item.executed_by == "client":
+            return self.map_portable_shell_call(item, self.portable_shell_form(item, tools))
+
         # an OpenAI or OpenRouter message kept native, e.g. one with a refusal: its text and refusals carry over
         if isinstance(item, ProviderOutputItem) and item.provider_type == "message":
             text = "".join(_message_part_texts(item.raw))
             return self.map_portable_text(text) if text else None
 
-        if isinstance(item, ComputerCallOutputItem) or (
-            isinstance(item, ShellCallOutputItem) and item.executed_by == "client"
-        ):
+        if isinstance(item, ComputerCallOutputItem):
             raise HistoryConversionError(
                 f"This history has a {item.type} from {item.provider}, which can't be sent to "
                 f"{self.provider_name}: there is no portable form for it or its result. Continue the "
@@ -166,6 +227,10 @@ class Adapter:
             )
 
         return None
+
+    @staticmethod
+    def _offers_local_shell(tools: Sequence["Tool"]) -> bool:
+        return any(isinstance(tool, ShellTool) and tool.environment == "local" for tool in tools)
 
     def map_function_schema(self, tools: list[FunctionToolSchemaProtocol]) -> list:
         raise NotImplementedError("not yet implemented...")

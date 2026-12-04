@@ -1,6 +1,6 @@
 import json
 from collections.abc import Iterator, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
@@ -57,7 +57,11 @@ from ..adapter import (
     ReasoningParamsProtocol,
     SystemPromptProtocol,
     UserMessageProtocol,
+    PortableShellForm,
 )
+
+if TYPE_CHECKING:
+    from ...tools import Tool
 
 # OpenRouter stores nothing between requests, so reasoning is only replayed from the history when
 # its encrypted content (or Anthropic's signature) comes back with the response
@@ -157,6 +161,15 @@ class OpenRouterAdapter(Adapter):
 
     def map_output_item(self, item: OutputItem) -> Any:
         return self._native_item(item.raw)
+
+    def portable_shell_form(self, item: ShellCallOutputItem, tools: Sequence["Tool"]) -> PortableShellForm:
+        '''A client-executed shell call from another provider, always as a call to a function named "shell".
+
+            OpenRouter never runs shell commands on the client, so a local ShellTool raises here. A shell call
+            in the history is only text to the model, though: it's sent as a function call, and its
+            ShellToolResult as that function's result, so the conversation can continue.
+        '''
+        return "function"
 
     def map_reasoning_params(self, reasoning: ReasoningParamsProtocol | None) -> dict[str, Any] | None:
         if reasoning is None:

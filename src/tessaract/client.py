@@ -3,13 +3,19 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 
-from .adapters.adapter import Adapter
+from .adapters.adapter import Adapter, PortableShellForm
 from .errors import HistoryConversionWarning
 from .adapters import AnthropicAdapter, GoogleAdapter, OpenAIAdapter, OpenRouterAdapter
 from .providers import AnthropicProvider, GoogleProvider, OpenAIProvider, OpenRouterProvider
 from .tools import Tool
-from .types.input_types import InputType, UserMessage
-from .types.output_types import AssistantMessage, FunctionCallOutputItem, OutputItem, TextOutputItem
+from .types.input_types import InputType, ShellToolResult, UserMessage
+from .types.output_types import (
+    AssistantMessage,
+    FunctionCallOutputItem,
+    OutputItem,
+    ShellCallOutputItem,
+    TextOutputItem,
+)
 from .types.request import CacheOptions, ReasoningOptions, Request
 from .types.response import Response
 from .types.streaming.event_types import (
@@ -76,6 +82,9 @@ class Tessaract:
         adapter = self.adapters[provider]
         # history items another provider produced: what each became, for the warning
         converted: Counter[tuple[str, str]] = Counter()
+        # client-executed shell calls another provider's model made, by call id: the form each was sent in,
+        # so their ShellToolResults are sent in the same form
+        portable_shell_calls: dict[str, PortableShellForm] = {}
 
         if isinstance(input, str):
             converted_item = UserMessage(content=input)
@@ -87,11 +96,16 @@ class Tessaract:
                     converted_item = UserMessage(content=message)
                     all_items.append(converted_item.raw(self.adapters[provider]))
                     
+                elif isinstance(message, ShellToolResult) and message.call_id in portable_shell_calls:
+                    all_items.append(adapter.map_portable_shell_result(message, portable_shell_calls[message.call_id]))
+
                 elif isinstance(message, InputType):
                     all_items.append(message.raw(self.adapters[provider]))
 
                 elif isinstance(message, AssistantMessage | OutputItem) and self._is_foreign(adapter, message):
-                    native = adapter.map_foreign_item(message)
+                    if isinstance(message, ShellCallOutputItem) and message.executed_by == "client":
+                        portable_shell_calls[message.call_id] = adapter.portable_shell_form(message, tools)
+                    native = adapter.map_foreign_item(message, tools)
                     converted[(getattr(message, "provider", ""), self._conversion_label(message, native))] += 1
                     if native is not None:
                         all_items.append(native)
@@ -136,6 +150,8 @@ class Tessaract:
             return f"dropped {getattr(item, 'type', type(item).__name__)}"
         if isinstance(item, FunctionCallOutputItem):
             return "function_call"
+        if isinstance(item, ShellCallOutputItem):
+            return "shell_call"
         return "message"
 
     @staticmethod
@@ -246,13 +262,19 @@ class Tessaract:
 
             History from another provider:
                 Every output item records the provider that produced it (item.provider). When the input holds
-                items from a different provider, messages and function calls are sent in a portable form, and
-                reasoning, server tool calls and other provider-only items are left out. A
+                items from a different provider, messages, function calls and shell calls your code ran (a local
+                ShellTool) are sent in a portable form, and reasoning, server tool calls (including shell calls
+                the provider ran in its container) and other provider-only items are left out. A
                 HistoryConversionWarning says what was converted.
+
+                A shell call becomes the target's own client shell call when it has one (OpenAI's shell_call,
+                Anthropic's bash tool_use) and tools has a local ShellTool. Otherwise, and always on Google and
+                OpenRouter, it becomes a call to a function named "shell" with {"commands": [...]}. Its
+                ShellToolResult, later in the input, is sent in the same form with the same call id.
 
             Raises:
                 tessaract.HistoryConversionError: the input has an item from another provider with no portable
-                    form, such as a computer use call.
+                    form: a computer use call.
                 tessaract.APIError: the provider request failed, on any provider. Subclasses name the cause,
                     e.g. AuthenticationError, RateLimitError or APIConnectionError; the provider SDK's
                     exception is in .raw. A stream raises it while you iterate; an error the provider

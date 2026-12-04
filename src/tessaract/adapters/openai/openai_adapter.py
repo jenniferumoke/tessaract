@@ -58,10 +58,12 @@ from ..adapter import (
     ReasoningParamsProtocol,
     SystemPromptProtocol,
     UserMessageProtocol,
-    AssistantMessageProtocol
+    AssistantMessageProtocol,
+    PortableShellForm,
 )
 
 if TYPE_CHECKING:
+    from ...tools import Tool
     from openai import Omit
     from openai.types.shared_params import Reasoning as OpenAIReasoningParams
 
@@ -121,6 +123,40 @@ class OpenAIAdapter(Adapter):
             "name": item.name,
             "arguments": json.dumps(item.arguments),
         }
+
+    def portable_shell_form(self, item: ShellCallOutputItem, tools: Sequence["Tool"]) -> PortableShellForm:
+        '''A native shell_call when the request offers a local ShellTool, else a "shell" function call.
+
+            A restart (Anthropic) has no shell_call equivalent, so it's always sent as a function call.
+        '''
+        return "shell" if self._offers_local_shell(tools) and not item.restart else "function"
+
+    def map_portable_shell_call(self, item: ShellCallOutputItem, form: PortableShellForm) -> dict[str, Any]:
+        if form != "shell":
+            return super().map_portable_shell_call(item, form)
+
+        # several commands (OpenAI) or one (Anthropic): either is a valid action
+        action: dict[str, Any] = {"commands": list(item.commands)}
+        if item.timeout_ms is not None:
+            action["timeout_ms"] = item.timeout_ms
+        if item.max_output_length is not None:
+            action["max_output_length"] = item.max_output_length
+
+        return {
+            "type": "shell_call",
+            "call_id": item.call_id,
+            "action": action,
+            "status": "completed",
+        }
+
+    def map_portable_shell_result(self, item: ShellToolResult, form: PortableShellForm) -> Any:
+        '''As the base, but a result with is_error (Anthropic only) is sent as a failed command on stderr,
+            since shell_call_output has no error flag.
+        '''
+        if form == "shell" and item.is_error:
+            output = item.output or [ShellCommandOutput(stderr="The command couldn't run.", exit_code=1)]
+            item = item.model_copy(update={"is_error": False, "output": output})
+        return super().map_portable_shell_result(item, form)
 
     def map_reasoning_params(self, reasoning: ReasoningParamsProtocol | None) -> "OpenAIReasoningParams | Omit | None":
         if reasoning is None:

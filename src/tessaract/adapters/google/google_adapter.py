@@ -19,6 +19,7 @@ from ...types.output_types import (
     OutputType,
     ProviderOutputItem,
     ReasoningOutputItem,
+    ShellCallOutputItem,
     TextOutputItem,
     WebSearchCallOutputItem,
     WebSource,
@@ -53,9 +54,11 @@ from ..adapter import (
     ReasoningParamsProtocol,
     SystemPromptProtocol,
     UserMessageProtocol,
+    PortableShellForm,
 )
 
 if TYPE_CHECKING:
+    from ...tools import Tool
     from google.genai import types as genai_types
 
 # server tool calls (tool_call parts) by native tool type, with the name used in events and usage
@@ -200,6 +203,14 @@ class GoogleAdapter(Adapter):
             "function_call": {"id": item.call_id, "name": item.name, "args": item.arguments},
             "thought_signature": FOREIGN_THOUGHT_SIGNATURE,
         }]}
+
+    def portable_shell_form(self, item: ShellCallOutputItem, tools: Sequence["Tool"]) -> PortableShellForm:
+        '''A client-executed shell call from another provider, always as a call to a function named "shell".
+
+            Gemini has no shell tool, so the call is sent as a function call, with the foreign thought signature
+            map_portable_function_call adds, and its ShellToolResult as that function's result.
+        '''
+        return "function"
 
     def map_output_item(self, item: OutputItem):
         # reasoning, function calls and server tool parts are replayed unchanged, thought signatures included,
