@@ -18,6 +18,7 @@ from ..types.output_types import (
     ComputerCallOutputItem,
     FunctionCallOutputItem,
     OutputItem,
+    ProviderOutputItem,
     ShellCallOutputItem,
     TextOutputItem,
 )
@@ -34,6 +35,23 @@ if TYPE_CHECKING:
     from ..types.request import Request
     from ..types.response import Response
     from ..types.streaming.event_types import StreamEventUnion
+
+
+def _message_part_texts(message: Any) -> list[str]:
+    '''The text of a native Responses API message's parts: output_text text and refusal messages.'''
+    def field(obj: Any, name: str) -> Any:
+        return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+    # an item the OpenRouter SDK didn't recognize keeps its payload in .raw
+    if getattr(message, "is_unknown", False):
+        message = getattr(message, "raw", message)
+
+    texts = []
+    for part in field(message, "content") or []:
+        text = field(part, "text") or field(part, "refusal")
+        if isinstance(text, str):
+            texts.append(text)
+    return texts
 
 
 class UserMessageProtocol(Protocol):
@@ -132,6 +150,11 @@ class Adapter:
 
         if isinstance(item, FunctionCallOutputItem):
             return self.map_portable_function_call(item)
+
+        # an OpenAI or OpenRouter message kept native, e.g. one with a refusal: its text and refusals carry over
+        if isinstance(item, ProviderOutputItem) and item.provider_type == "message":
+            text = "".join(_message_part_texts(item.raw))
+            return self.map_portable_text(text) if text else None
 
         if isinstance(item, ComputerCallOutputItem) or (
             isinstance(item, ShellCallOutputItem) and item.executed_by == "client"

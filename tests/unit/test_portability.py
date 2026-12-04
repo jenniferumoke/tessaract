@@ -19,6 +19,7 @@ from tessaract.types.output_types import (
     AssistantMessage,
     ComputerCallOutputItem,
     FunctionCallOutputItem,
+    ProviderOutputItem,
     ReasoningOutputItem,
     TextOutputItem,
 )
@@ -196,3 +197,24 @@ def test_the_provider_is_saved_with_the_history(multi_client, google_api, openro
     assert history[1].provider == "google"  # type: ignore[union-attr]
     with pytest.warns(HistoryConversionWarning):
         multi_client.send(model="or/qwen/qwen3-coder-next", input=history)
+
+
+def test_a_native_message_with_a_refusal_keeps_its_text(google_adapter):
+    '''OpenAI and OpenRouter keep a message with a refusal part native, as a ProviderOutputItem.'''
+    from openai.types.responses import ResponseOutputMessage
+
+    native = ResponseOutputMessage.model_validate({
+        "type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+        "content": [
+            {"type": "output_text", "text": "Here is part of it. ", "annotations": []},
+            {"type": "refusal", "refusal": "I can't help with the rest."},
+        ],
+    })
+    item = ProviderOutputItem(provider_type="message", raw=native, provider="openai")
+
+    assert google_adapter.map_foreign_item(item) == {
+        "role": "model", "parts": [{"text": "Here is part of it. I can't help with the rest."}],
+    }
+    # a saved history holds the same message as a dict
+    saved = ProviderOutputItem(provider_type="message", raw=native.model_dump(mode="json"), provider="openai")
+    assert google_adapter.map_foreign_item(saved) == google_adapter.map_foreign_item(item)

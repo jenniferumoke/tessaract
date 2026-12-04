@@ -420,10 +420,10 @@ You can send a history to a different provider than the one that produced it, fo
 
 | Item from another provider | Sent as |
 | --- | --- |
-| `AssistantMessage`, `TextOutputItem` | An assistant message with the text only. Annotations and native fields are left out |
+| `AssistantMessage`, `TextOutputItem`, and a `ProviderOutputItem` holding an OpenAI or OpenRouter message (one with a refusal) | An assistant message with the text only, refusals included. Annotations and native fields are left out |
 | `FunctionCallOutputItem` | A native function call built from `call_id`, `name` and `arguments`. On Gemini it gets the placeholder thought signature Google documents for calls Gemini didn't make |
 | `ReasoningOutputItem` | Left out. Reasoning is encrypted or signed for the provider that produced it |
-| `WebSearchCallOutputItem`, a `ShellCallOutputItem` with `executed_by="provider"`, `ProviderOutputItem` | Left out. The provider ran these itself, and no other provider can read them. Messages that used their results are still sent |
+| `WebSearchCallOutputItem`, a `ShellCallOutputItem` with `executed_by="provider"`, any other `ProviderOutputItem` | Left out. The provider ran these itself, and no other provider can read them. Messages that used their results are still sent |
 | `ComputerCallOutputItem`, a `ShellCallOutputItem` with `executed_by="client"` | Raises `HistoryConversionError`, since the call and the result you sent for it have no portable form |
 
 Your own input items (`UserMessage`, `SystemPrompt`, `FunctionToolResult`) are canonical and need no conversion. Items whose `provider` is `None`, and items from the provider the request goes to, are replayed natively, so a mixed history keeps everything it can: switch back to the first provider and its own reasoning and signatures are sent again.
@@ -603,7 +603,7 @@ A `str` enum, in `tessaract.types.response`:
 | `WebSearchCallOutputItem` | `"web_search_call"` | `call_id`, `status` (`"in_progress"`, `"searching"`, `"completed"` or `"failed"`), `action` (`"search"`, `"open_page"` or `"find_in_page"`), `queries: list[str]`, `url`, `pattern`, `sources: list[WebSource]` (`url`, `title`, `page_age`), `error`, `provider`, `raw` |
 | `ProviderOutputItem` | `"provider_output"` | `provider_type` (the native item type), `provider`, `raw` |
 
-The OpenAI adapter returns an assistant message as a `ProviderOutputItem` (`provider_type="message"`) when it contains anything other than plain `output_text`, such as refusals or annotations and citations. It still replays correctly, and you can inspect it through `.raw`.
+The OpenAI and OpenRouter adapters return an assistant message as a `ProviderOutputItem` (`provider_type="message"`) when it contains anything other than `output_text`, such as a refusal. Annotations and citations stay on the `AssistantMessage`. It still replays correctly, and you can inspect it through `.raw`.
 
 The Anthropic adapter returns neighbouring text blocks as one `AssistantMessage` whose `raw` is the list of native text blocks. Thinking blocks become `ReasoningOutputItem`s with `id=None`. A web search's `server_tool_use` and `web_search_tool_result` blocks become one `WebSearchCallOutputItem` whose `raw` is the list of both blocks. A code execution `bash_code_execution` call and its result block become one `ShellCallOutputItem` with `executed_by="provider"`. A `tool_use` block with `toolset_name: "computer"` becomes a `ComputerCallOutputItem` with one action, and a `bash` `tool_use` block becomes a `ShellCallOutputItem` when the request has a `ShellTool`. `redacted_thinking`, other server tool blocks and any other block types become `ProviderOutputItem`s. Unknown OpenAI output item types are also returned as `ProviderOutputItem`s. An OpenAI `shell_call` in a container and its `shell_call_output` become one `ShellCallOutputItem` with `executed_by="provider"`, whose `raw` is the list of both items.
 
