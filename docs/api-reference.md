@@ -130,7 +130,7 @@ The OpenRouter SDK takes different arguments from the other SDKs, so the typed f
 | Field | Sent to the SDK as |
 | --- | --- |
 | `base_url` | `server_url` |
-| `timeout` (seconds) | `timeout_ms` |
+| `timeout` (seconds) | `timeout_ms`. Defaults to 10 minutes (`DEFAULT_OPENROUTER_TIMEOUT`), like the OpenAI and Anthropic SDKs, unless `provider_args` sets `timeout_ms` or passes your own `client`, whose timeout is used. The SDK's own default is httpx's 5 seconds, too short for most non-streamed responses |
 | `max_retries` | Only `0` is accepted, which turns retries off. The SDK retries with a time-based backoff, so pass `provider_args={"retry_config": RetryConfig(...)}` to change it. |
 | `default_headers`, `default_query` | Set on the `httpx.Client` the provider builds. They can't be combined with your own `client` in `provider_args`. |
 | `app_url`, `app_title` | `http_referer` and `x_open_router_title`, OpenRouter's app attribution headers |

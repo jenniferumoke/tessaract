@@ -7,6 +7,11 @@ from .provider import Provider
 if TYPE_CHECKING:
     from openrouter import OpenRouter
 
+# Request timeout when none is set, in seconds: the OpenAI and Anthropic SDKs' default. The OpenRouter SDK
+# otherwise uses httpx's default of 5 seconds, which a non-streamed response rarely beats once a model reasons
+# or runs a server tool; the SDK then retries the whole request until its backoff runs out.
+DEFAULT_OPENROUTER_TIMEOUT = 600
+
 
 @dataclass
 class OpenRouterProvider(Provider):
@@ -17,6 +22,8 @@ class OpenRouterProvider(Provider):
 
         The OpenRouter SDK takes different arguments from the OpenAI and Anthropic SDKs, so the typed
         fields are translated: base_url is sent as server_url, and timeout (seconds) as timeout_ms.
+        timeout defaults to DEFAULT_OPENROUTER_TIMEOUT (10 minutes), unless provider_args sets timeout_ms
+        or passes your own client, whose timeout is then used.
         The SDK retries with a time-based backoff rather than a retry count, so max_retries only
         accepts 0, which turns retries off; pass a RetryConfig as provider_args={"retry_config": ...}
         for anything else. default_headers and default_query are set on the HTTP client.
@@ -57,6 +64,8 @@ class OpenRouterProvider(Provider):
 
         if self.timeout is not None:
             typed_args["timeout_ms"] = int(self.timeout * 1000)
+        elif "client" not in self.provider_args:
+            typed_args["timeout_ms"] = DEFAULT_OPENROUTER_TIMEOUT * 1000
 
         if self.max_retries is not None:
             if self.max_retries != 0:

@@ -91,7 +91,7 @@ client = Tessaract(providers={"or": OpenRouterProvider()})
 client.send(model="or/qwen/qwen3-coder-next", input="Hi")
 ```
 
-The OpenRouter SDK retries a failed connection with a backoff that can last up to an hour, so an unreachable network can look like a hang. Pass `provider_args={"retry_config": RetryConfig(...)}` to shorten it, or `max_retries=0` to turn retries off. See [`OpenRouterProvider`](api-reference.md#openrouterprovider).
+Requests time out after 10 minutes unless you pass `timeout=` (in seconds). The OpenRouter SDK retries a failed connection with a backoff that can last up to an hour, so an unreachable network can look like a hang. Pass `provider_args={"retry_config": RetryConfig(...)}` to shorten it, or `max_retries=0` to turn retries off. See [`OpenRouterProvider`](api-reference.md#openrouterprovider).
 
 ### Passing options to the SDK client
 
