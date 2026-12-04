@@ -15,6 +15,12 @@ class ComputerUseTool(BaseModel):
         Anthropic's earlier computer_20251124 tool has a different call shape; use a ProviderTool for it.
 
         OpenRouter has no native equivalent, so sending this tool to it raises UnsupportedToolOptionError.
+
+        A history with computer use calls can move to another provider: each call and its ComputerToolResult
+        are sent as that provider's own computer call when the request offers this tool and the provider can
+        express the actions (an OpenAI batch becomes one Anthropic call per action), and otherwise as a call to
+        a function named "computer" with the canonical actions, screenshot included (always on Gemini and
+        OpenRouter). Coordinates aren't scaled. See Tessaract.send.
     '''
     type: Literal["computer"] = "computer"
     cache: bool = False

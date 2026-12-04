@@ -10,8 +10,9 @@ from ...tools.computer import ComputerUseTool
 from ...tools.function import InputSchema, Property
 from ...tools.shell import ShellTool
 from ...tools.web_search import WebSearchTool
-from ...types.input_types import ComputerToolResult, ProviderToolResult, ShellToolResult
+from ...types.input_types import ComputerToolResult, FunctionToolResult, ProviderToolResult, ShellToolResult
 from ...types.output_types import (
+    ComputerCallOutputItem,
     Annotation,
     AssistantMessage,
     FunctionCallOutputItem,
@@ -54,6 +55,7 @@ from ..adapter import (
     ReasoningParamsProtocol,
     SystemPromptProtocol,
     UserMessageProtocol,
+    PortableComputerForm,
     PortableShellForm,
 )
 
@@ -211,6 +213,30 @@ class GoogleAdapter(Adapter):
             map_portable_function_call adds, and its ShellToolResult as that function's result.
         '''
         return "function"
+
+    def portable_computer_form(
+        self, item: ComputerCallOutputItem, tools: Sequence["Tool"], result: ComputerToolResult | None = None,
+    ) -> PortableComputerForm:
+        '''A computer use call from another provider, always as a call to a function named "computer".
+
+            Gemini's computer use has its own predefined functions and normalized coordinates, which have no
+            canonical mapping, so the call is sent as a function call with the foreign thought signature
+            map_portable_function_call adds, and its ComputerToolResult as that function's result.
+        '''
+        return "function"
+
+    def portable_computer_function_result(self, item: ComputerToolResult) -> FunctionToolResult:
+        '''As the base, with the screenshot as inline image data in the function_response's parts.'''
+        if item.screenshot is None:
+            return super().portable_computer_function_result(item)
+
+        return FunctionToolResult(
+            call_id=item.call_id,
+            result=self._computer_result_text(item),
+            is_error=item.is_error,
+            cache=item.cache,
+            provider_options={"parts": [{"inline_data": {"mime_type": "image/png", "data": item.screenshot}}]},
+        )
 
     def map_output_item(self, item: OutputItem):
         # reasoning, function calls and server tool parts are replayed unchanged, thought signatures included,

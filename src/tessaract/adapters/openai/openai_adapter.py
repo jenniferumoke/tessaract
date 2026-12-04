@@ -1,4 +1,3 @@
-import base64
 import json
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, cast
@@ -59,7 +58,11 @@ from ..adapter import (
     SystemPromptProtocol,
     UserMessageProtocol,
     AssistantMessageProtocol,
+    PIXELS_PER_SCROLL_CLICK,
+    PortableComputerForm,
     PortableShellForm,
+    png_data_url,
+    responses_computer_function_result,
 )
 
 if TYPE_CHECKING:
@@ -83,6 +86,7 @@ _SERVER_TOOL_CALL_ITEMS = {
 _MOUSE_BUTTONS: dict[str, actions.MouseButton] = {
     "left": "left", "right": "right", "wheel": "middle", "back": "back", "forward": "forward",
 }
+_NATIVE_MOUSE_BUTTONS = {button: native for native, button in _MOUSE_BUTTONS.items()}
 
 
 class OpenAIAdapter(Adapter):
@@ -157,6 +161,97 @@ class OpenAIAdapter(Adapter):
             output = item.output or [ShellCommandOutput(stderr="The command couldn't run.", exit_code=1)]
             item = item.model_copy(update={"is_error": False, "output": output})
         return super().map_portable_shell_result(item, form)
+
+    def _native_computer_actions(self, action: actions.ComputerAction) -> list[dict[str, Any]] | None:
+        '''A canonical action as computer_call actions, or None when OpenAI has no equivalent.
+
+            OpenAI has no hold_key, zoom, cursor_position, mouse_down or mouse_up, no triple click, no double
+            click with another button, and needs coordinates for clicks and scrolls. A key press repeated n
+            times becomes n keypress actions, and a scroll in wheel clicks (Anthropic) is converted to pixels.
+        '''
+        keys: list[str] = list(getattr(action, "modifiers", None) or [])
+        modifiers: dict[str, Any] = {"keys": keys} if keys else {}
+
+        match action:
+            case actions.Click(x=int() as x, y=int() as y) if action.clicks == 1:
+                return [{"type": "click", "button": _NATIVE_MOUSE_BUTTONS[action.button], "x": x, "y": y, **modifiers}]
+            case actions.Click(x=int() as x, y=int() as y) if action.clicks == 2 and action.button == "left":
+                return [{"type": "double_click", "x": x, "y": y, "keys": keys or None}]
+            case actions.Drag():
+                return [{"type": "drag", "path": [point.model_dump() for point in action.path], **modifiers}]
+            case actions.KeyPress() if action.repeat >= 1:
+                return [{"type": "keypress", "keys": list(action.keys)} for _ in range(action.repeat)]
+            case actions.MoveMouse():
+                return [{"type": "move", "x": action.x, "y": action.y, **modifiers}]
+            case actions.Screenshot():
+                return [{"type": "screenshot"}]
+            case actions.Scroll(x=int() as x, y=int() as y):
+                scale = PIXELS_PER_SCROLL_CLICK if action.unit == "clicks" else 1
+                return [{
+                    "type": "scroll", "x": x, "y": y, "scroll_x": action.dx * scale, "scroll_y": action.dy * scale,
+                    **modifiers,
+                }]
+            case actions.TypeText():
+                return [{"type": "type", "text": action.text}]
+            case actions.Wait():
+                # OpenAI leaves the length of a wait to your code
+                return [{"type": "wait"}]
+
+        return None
+
+    def _native_computer_call_actions(self, item: ComputerCallOutputItem) -> list[dict[str, Any]] | None:
+        native: list[dict[str, Any]] = []
+        for action in item.actions:
+            converted = self._native_computer_actions(action)
+            if converted is None:
+                return None
+            native.extend(converted)
+        return native or None
+
+    def portable_computer_form(
+        self, item: ComputerCallOutputItem, tools: Sequence["Tool"], result: ComputerToolResult | None = None,
+    ) -> PortableComputerForm:
+        '''A native computer_call when the request offers a ComputerUseTool and the call and its result fit,
+            else a "computer" function call.
+
+            computer_call_output only carries a screenshot, so a result without one, with is_error, or with
+            output text (Anthropic) is sent as a function result, and so is a call with an action OpenAI has
+            no equivalent for (see _native_computer_actions).
+        '''
+        offers_tool = any(
+            isinstance(tool, ComputerUseTool) and tool.provider_options.get("type", "computer") == "computer"
+            for tool in tools
+        )
+        result_fits = result is None or (result.screenshot is not None and not result.is_error and not result.output)
+
+        if offers_tool and result_fits and self._native_computer_call_actions(item) is not None:
+            return "computer"
+        return "function"
+
+    def map_portable_computer_call(self, item: ComputerCallOutputItem, form: PortableComputerForm) -> Any:
+        '''As the base, or a computer_call with the actions batched. Another provider's call has no safety checks
+            OpenAI asked for, so pending_safety_checks is empty. The item id OpenAI requires is made from the
+            call id, since the call was never an OpenAI item.
+        '''
+        if form != "computer":
+            return super().map_portable_computer_call(item, form)
+
+        native_actions = self._native_computer_call_actions(item)
+        if native_actions is None:
+            raise ValueError("This computer call has actions OpenAI can't express; send it in the function form.")
+
+        return {
+            "type": "computer_call",
+            "id": f"cu_{item.call_id}",
+            "call_id": item.call_id,
+            "actions": native_actions,
+            "pending_safety_checks": [],
+            "status": "completed",
+        }
+
+    def portable_computer_function_result(self, item: ComputerToolResult) -> Any:
+        '''As the base, with the screenshot as an input_image in the function_call_output.'''
+        return responses_computer_function_result(item, self._computer_result_text(item))
 
     def map_reasoning_params(self, reasoning: ReasoningParamsProtocol | None) -> "OpenAIReasoningParams | Omit | None":
         if reasoning is None:
@@ -377,7 +472,7 @@ class OpenAIAdapter(Adapter):
             "call_id": item.call_id,
             "output": {
                 "type": "computer_screenshot",
-                "image_url": "data:image/png;base64," + base64.b64encode(item.screenshot).decode("ascii"),
+                "image_url": png_data_url(item.screenshot),
             },
         }
 
