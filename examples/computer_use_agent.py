@@ -4,6 +4,10 @@ ComputerUseTool is client-executed: each computer_call comes back with a list of
 code runs them and answers with a ComputerToolResult holding a screenshot of the result.
 The browser has no address bar, so the agent starts on START_URL.
 
+The history can also move to another provider mid-task: send it to Anthropic with the same
+ComputerUseTool and the earlier calls are converted to Anthropic's (see the Computer use calls
+section of the API reference). The agent would then need Anthropic's key names and actions too.
+
 Run with:
     export OPENAI_API_KEY=sk-...
     uv run --extra openai --with playwright playwright install chromium
