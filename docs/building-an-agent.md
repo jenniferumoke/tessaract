@@ -326,7 +326,7 @@ What the Anthropic adapter does for you:
 
 To stop the loop on the right condition, you can also check `response.stop_reason == "tool_use"` on Anthropic responses, but looking for `function_call` items works on both providers.
 
-You can register several providers on one client and pick per request, and a history can move between them: send a history that Gemini produced to an open model on OpenRouter, and its messages and function calls are converted to the new provider's format. Reasoning and server tool items stay behind, since only the provider that produced them can read them, and a `HistoryConversionWarning` lists what was converted. See [History from another provider](api-reference.md#history-from-another-provider).
+You can register several providers on one client and pick per request, and a history can move between them: send a history that Gemini produced to an open model on OpenRouter, and its messages, function calls and local shell calls are converted to the new provider's format. Reasoning and server tool items stay behind, since only the provider that produced them can read them, and a `HistoryConversionWarning` lists what was converted. See [History from another provider](api-reference.md#history-from-another-provider).
 
 ---
 

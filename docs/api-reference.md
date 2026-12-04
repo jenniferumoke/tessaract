@@ -61,7 +61,7 @@ send(
 
 - `ValueError` if `model` isn't `"<prefix>/<model-name>"`, or if the prefix isn't registered
 - `TypeError` if an item in `input` has an unsupported type
-- `HistoryConversionError` if `input` has an item from another provider with no portable form, such as a computer use call
+- `HistoryConversionError` if `input` has an item from another provider with no portable form: a computer use call
 - `ValueError` if a canonical value can't be used by the provider, such as `mode="pro"` on Anthropic
 - a [`tessaract.APIError`](#errors) subclass when the provider request fails, such as `AuthenticationError` or `RateLimitError`, on every provider
 
@@ -374,7 +374,7 @@ except APIError as error:
 | --- | --- |
 | `TessaractError` | Base class of every Tessaract error |
 | `UnsupportedToolOptionError` | A tool option the provider has no equivalent for (also a `ValueError`); raised before any request |
-| `HistoryConversionError` | The input has an item from another provider with no portable form, such as a computer use call (also a `ValueError`); raised before any request. See [History from another provider](#history-from-another-provider) |
+| `HistoryConversionError` | The input has an item from another provider with no portable form: a computer use call (also a `ValueError`); raised before any request. See [History from another provider](#history-from-another-provider) |
 | `APIError` | Any failed provider request |
 | `APIConnectionError` | No response: the connection failed or dropped |
 | `APITimeoutError` | The request timed out (an `APIConnectionError`) |
@@ -424,15 +424,16 @@ You can send a history to a different provider than the one that produced it, fo
 | `FunctionCallOutputItem` | A native function call built from `call_id`, `name` and `arguments`. On Gemini it gets the placeholder thought signature Google documents for calls Gemini didn't make |
 | `ReasoningOutputItem` | Left out. Reasoning is encrypted or signed for the provider that produced it |
 | `WebSearchCallOutputItem`, a `ShellCallOutputItem` with `executed_by="provider"`, any other `ProviderOutputItem` | Left out. The provider ran these itself, and no other provider can read them. Messages that used their results are still sent |
-| `ComputerCallOutputItem`, a `ShellCallOutputItem` with `executed_by="client"` | Raises `HistoryConversionError`, since the call and the result you sent for it have no portable form |
+| `ShellCallOutputItem` with `executed_by="client"` (a local `ShellTool`) | A shell call with the same `call_id`, and the `ShellToolResult` that answers it later in the input in the same form. When the target has a client shell and `tools` has a local `ShellTool`, it's that provider's own call: an OpenAI `shell_call`, or an Anthropic `bash` `tool_use` (several OpenAI commands go on separate lines of one command). Otherwise, and always on Gemini and OpenRouter, which have no client shell, it's a call to a function named `shell` with `{"commands": [...]}` (`{"restart": true}` for an Anthropic restart, which OpenAI's `shell_call` can't express), and its result is that function's result: one `{"stdout", "stderr", "exit_code"}` object per command (`"timed_out": true` instead of an exit code for a command that timed out). An Anthropic result with `is_error` becomes a failed command on OpenAI, which has no error flag |
+| `ComputerCallOutputItem` | Raises `HistoryConversionError`, since the call and the result you sent for it have no portable form |
 
-Your own input items (`UserMessage`, `SystemPrompt`, `FunctionToolResult`) are canonical and need no conversion. Items whose `provider` is `None`, and items from the provider the request goes to, are replayed natively, so a mixed history keeps everything it can: switch back to the first provider and its own reasoning and signatures are sent again.
+Your own input items (`UserMessage`, `SystemPrompt`, `FunctionToolResult`) are canonical and need no conversion, apart from a `ShellToolResult` that answers a converted shell call, as above. Items whose `provider` is `None`, and items from the provider the request goes to, are replayed natively, so a mixed history keeps everything it can: switch back to the first provider and its own reasoning and signatures are sent again.
 
 Whenever it converts something, `send` issues a `tessaract.HistoryConversionWarning` (a `UserWarning`) that names the providers and counts what was converted and what was left out:
 
 ```text
 HistoryConversionWarning: The input has items from google; they were converted for openrouter. Sent in a
-portable form: 2 function_call, 1 message. Left out, since only the provider that produced them can read
+portable form: 2 function_call, 1 message, 1 shell_call. Left out, since only the provider that produced them can read
 them: 3 reasoning. See tessaract.HistoryConversionWarning.
 ```
 

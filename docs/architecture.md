@@ -34,7 +34,9 @@ An **adapter** (`adapters/`) translates in both directions between canonical typ
 | `map_reasoning(...)` | canonical → native | Reserved |
 | `map_portable_text(str)` | canonical → native | An assistant turn holding only text, for a message another provider wrote |
 | `map_portable_function_call(FunctionCallOutputItem)` | canonical → native | A function call another provider's model made, built from `call_id`, `name` and `arguments` |
-| `map_foreign_item(item)` | canonical → native | An output item from another provider: calls the two hooks above, returns `None` to leave reasoning and server tool items out, and raises `HistoryConversionError` for items with no portable form |
+| `portable_shell_form(item, tools)` | — | How a client-executed shell call from another provider is sent: `"shell"`, this provider's own client shell call (OpenAI and Anthropic, when `tools` has a local `ShellTool`), or `"function"`, a call to a function named `shell` (the base default) |
+| `map_portable_shell_call(item, form)` / `map_portable_shell_result(result, form)` | canonical → native | That shell call, and the `ShellToolResult` answering it, in the chosen form. The base builds the `"function"` form from `map_portable_function_call` and `map_tool_result` |
+| `map_foreign_item(item, tools)` | canonical → native | An output item from another provider: calls the hooks above, returns `None` to leave reasoning and server tool items out, and raises `HistoryConversionError` for items with no portable form (computer use calls) |
 | `map_error(exception)` | native → canonical | The `tessaract.APIError` for an exception the SDK or HTTP client raised, or `None` to let it through. The base handles `httpx` connection errors and timeouts |
 
 `OpenAIAdapter`, `AnthropicAdapter`, `OpenRouterAdapter` and `GoogleAdapter` also implement:
@@ -57,7 +59,7 @@ An **adapter** (`adapters/`) translates in both directions between canonical typ
 2. `_build_request_model` converts each `input` item:
    - `str` → `UserMessage` → `adapter.map_input_message`
    - `InputType` → `item.raw(adapter)`, which calls the matching `map_*` hook
-   - an output item whose `provider` is another provider → `adapter.map_foreign_item`, and the client issues one `HistoryConversionWarning` for the request listing what was converted or left out
+   - an output item whose `provider` is another provider → `adapter.map_foreign_item` (a client-executed shell call's form is remembered by `call_id`, and the `ShellToolResult` answering it goes to `adapter.map_portable_shell_result`), and the client issues one `HistoryConversionWarning` for the request listing what was converted or left out
    - `AssistantMessage` → `adapter.map_assistant_message`
    - other output items → `adapter.map_output_item`, which replays the stored `.raw` native object
 3. A canonical `Request` goes to `adapter.generate_sync`, or to `adapter.generate_stream` when `stream=True`.
