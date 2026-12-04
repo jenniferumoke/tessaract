@@ -47,8 +47,25 @@ def test_typed_fields_are_translated_to_sdk_arguments():
     }
 
 
-def test_unset_fields_are_left_to_the_sdk_defaults():
-    assert OpenRouterProvider(api_key="key")._client_kwargs() == {"api_key": "key"}
+def test_unset_fields_are_left_to_the_sdk_defaults_except_the_timeout():
+    assert OpenRouterProvider(api_key="key")._client_kwargs() == {"api_key": "key", "timeout_ms": 600_000}
+
+
+def test_the_default_timeout_outlasts_a_slow_non_streamed_response():
+    '''The SDK's own default is httpx's 5 seconds: a slower response timed out and was retried from scratch.'''
+    import openrouter
+
+    provider = OpenRouterProvider(api_key="key")
+
+    assert provider.client.sdk_configuration.timeout_ms == 600_000
+    assert httpx.Client().timeout.read == 5.0
+    assert openrouter.OpenRouter(api_key="key").sdk_configuration.timeout_ms is None
+
+
+def test_your_own_client_keeps_its_timeout():
+    client = httpx.Client(timeout=30)
+
+    assert "timeout_ms" not in OpenRouterProvider(api_key="key", provider_args={"client": client})._client_kwargs()
 
 
 def test_a_retry_count_is_rejected():

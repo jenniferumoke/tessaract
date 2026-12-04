@@ -24,7 +24,7 @@ Other types can be imported from their modules, shown under each heading.
 `tessaract.client.Tessaract`
 
 ```python
-Tessaract(providers: dict[str, OpenAIProvider | AnthropicProvider])
+Tessaract(providers: dict[str, OpenAIProvider | AnthropicProvider | GoogleProvider | OpenRouterProvider])
 ```
 
 This creates a client and builds one adapter per registered provider. Any provider type without an adapter raises `NotImplementedError`.
@@ -48,21 +48,22 @@ send(
 | Parameter | Description |
 | --- | --- |
 | `model` | `"<prefix>/<model-name>"`. The prefix selects the provider, and the model name is **everything** after the first `/`, so `"oai/org/model"` sends `"org/model"`. |
-| `input` | A prompt string, or a history list. Strings become `UserMessage`s, and output items are replayed from `.raw`. |
+| `input` | A prompt string, or a history list. Strings become `UserMessage`s, and output items are replayed from `.raw`. Output items from another provider are converted, with a `HistoryConversionWarning`; see [History from another provider](#history-from-another-provider). |
 | `stream` | If `False`, returns a `Response`. If `True`, returns `Iterator[StreamEventUnion]`. |
 | `reasoning` | See [`ReasoningOptions`](#reasoningoptions). |
 | `tools` | See [`FunctionTool`](#functiontool). |
 | `request_options` | Native request parameters merged into the provider call. Canonical parameters take precedence. |
-| `max_tokens` | Maximum output tokens. OpenAI: `max_output_tokens`, left out when `None`. Anthropic: `max_tokens`, defaulting to `DEFAULT_ANTHROPIC_MAX_TOKENS` (16,000) when `None`; setting it explicitly is recommended. |
-| `instructions` | System instructions. OpenAI: the native `instructions` parameter. Anthropic: the first `system` block. |
+| `max_tokens` | Maximum output tokens. OpenAI and OpenRouter: `max_output_tokens`, left out when `None`. Gemini: `max_output_tokens`. Anthropic: `max_tokens`, defaulting to `DEFAULT_ANTHROPIC_MAX_TOKENS` (16,000) when `None`; setting it explicitly is recommended. |
+| `instructions` | System instructions. OpenAI and OpenRouter: the native `instructions` parameter. Anthropic: the first `system` block. Gemini: the first part of `system_instruction`. |
 | `cache` | See [`CacheOptions`](#cacheoptions). |
 
 **Raises:**
 
 - `ValueError` if `model` isn't `"<prefix>/<model-name>"`, or if the prefix isn't registered
 - `TypeError` if an item in `input` has an unsupported type
+- `HistoryConversionError` if `input` has an item from another provider with no portable form, such as a computer use call
 - `ValueError` if a canonical value can't be used by the provider, such as `mode="pro"` on Anthropic
-- any exception raised by the provider SDK, such as `openai.APIError` or `anthropic.APIError`
+- a [`tessaract.APIError`](#errors) subclass when the provider request fails, such as `AuthenticationError` or `RateLimitError`, on every provider
 
 ---
 
@@ -129,7 +130,7 @@ The OpenRouter SDK takes different arguments from the other SDKs, so the typed f
 | Field | Sent to the SDK as |
 | --- | --- |
 | `base_url` | `server_url` |
-| `timeout` (seconds) | `timeout_ms` |
+| `timeout` (seconds) | `timeout_ms`. Defaults to 10 minutes (`DEFAULT_OPENROUTER_TIMEOUT`), like the OpenAI and Anthropic SDKs, unless `provider_args` sets `timeout_ms` or passes your own `client`, whose timeout is used. The SDK's own default is httpx's 5 seconds, too short for most non-streamed responses |
 | `max_retries` | Only `0` is accepted, which turns retries off. The SDK retries with a time-based backoff, so pass `provider_args={"retry_config": RetryConfig(...)}` to change it. |
 | `default_headers`, `default_query` | Set on the `httpx.Client` the provider builds. They can't be combined with your own `client` in `provider_args`. |
 | `app_url`, `app_title` | `http_referer` and `x_open_router_title`, OpenRouter's app attribution headers |
@@ -139,6 +140,41 @@ The OpenRouter SDK takes different arguments from the other SDKs, so the typed f
 Responses are `OpenRouterResponse`s. `response.cost` is what OpenRouter charged for the request, when it reports it.
 
 **Raises:** `ImportError` if the `openrouter` package isn't installed, and `ValueError` if no API key is found or `max_retries` isn't `0`.
+
+### `GoogleProvider`
+
+`tessaract.GoogleProvider`
+
+```python
+GoogleProvider(api_key="...")                       # Gemini Developer API
+GoogleProvider(provider_args={"vertexai": True, "project": "my-project", "location": "global"})  # Gemini Enterprise
+```
+
+This creates a `google.genai.Client`. If `api_key` is `None`, it reads `GOOGLE_API_KEY`, then `GEMINI_API_KEY`. With `vertexai=True` in `provider_args` it uses your Google Cloud credentials and needs no key. Register it under a prefix, e.g. `Tessaract(providers={"g": GoogleProvider()})` and `model="g/gemini-4-neon"`.
+
+The Gen AI SDK takes its HTTP settings as `http_options`, so the typed fields are translated:
+
+| Field | Sent to the SDK as |
+| --- | --- |
+| `base_url`, `default_headers` | `http_options.base_url` and `http_options.headers` |
+| `timeout` (seconds) | `http_options.timeout`, in milliseconds |
+| `max_retries` | `http_options.retry_options.attempts`, which counts the first request, so `max_retries + 1` |
+| `default_query` | `http_options.client_args.params`, query parameters on the HTTP client |
+
+An `http_options` in `provider_args` is merged in, its fields winning.
+
+Requests go to `models.generate_content`. `request_options` are `GenerateContentConfig` fields, such as `temperature`, `safety_settings` or `cached_content`; the typed parameters win, and a `tool_config` is merged with the one Tessaract sets. `instructions` and `SystemPrompt`s become `system_instruction`, and `max_tokens` is sent as `max_output_tokens`.
+
+- **Reasoning:** `effort` is sent as `thinking_config.thinking_level` (`"minimal"` to `"extra_high"`, which is `XHIGH`), or `budget` as `thinking_budget`; not both. `effort="none"` or `mode="disabled"` send a budget of 0. Any `summary` except `"omitted"` sets `include_thoughts`, which returns thought summaries as `ReasoningOutputItem`s.
+- **Thought signatures:** Gemini signs parts of its output, and the signatures must be sent back. Every output item keeps its native parts in `raw`, so replaying `response.output` sends them unchanged.
+- **Function tools** are sent as one tool with `function_declarations`, their parameters as JSON Schema. Gemini has no strict mode, so `strict` isn't sent. A `FunctionToolResult` is sent as a `function_response` with the call's name, taken from the call in the history; a `dict` result is sent as is, anything else as `{"output": result}`, and `is_error=True` as `{"error": result}`.
+- **`WebSearchTool`** maps to Grounding with Google Search, and asks for `include_server_side_tool_invocations` so each search comes back as a `WebSearchCallOutputItem`. `blocked_domains` (sent as `exclude_domains`) needs Gemini Enterprise; `max_uses`, `allowed_domains` and `user_location` raise `UnsupportedToolOptionError`.
+- **`ComputerUseTool` and `ShellTool`** raise `UnsupportedToolOptionError`. Gemini's code execution runs Python, not shell commands: send it with `ProviderTool(provider="google", definition={"code_execution": {}})`. Its parts come back as `ProviderOutputItem`s with `provider_type` `"executable_code"` and `"code_execution_result"`.
+- **Caching:** Gemini caches prompt prefixes automatically, so `CacheOptions` and `cache=True` are ignored. Pass an explicit cache as `request_options={"cached_content": name}`.
+
+Responses are `GoogleResponse`s, with the candidate's `finish_reason`. `usage.input_tokens` includes the server tool results Gemini adds to the prompt (`tool_use_prompt_token_count`), and `usage.output_tokens` includes the thinking tokens, so they add up to `total_tokens`.
+
+**Raises:** `ImportError` if the `google-genai` package isn't installed, and `ValueError` if no API key is found and `vertexai` isn't set.
 
 ---
 
@@ -257,7 +293,7 @@ Validation raises `ValueError` if `items` is set on a non-array type, if the obj
 
 | Field | Type |
 | --- | --- |
-| `provider` | `"openai" \| "anthropic"`: the provider the definition was written for. Sending it to another provider raises `ValueError` |
+| `provider` | `"openai" \| "anthropic" \| "google" \| "openrouter"`: the provider the definition was written for. Sending it to another provider raises `ValueError` |
 | `definition` | `dict[str, Any]` |
 
 ### `ComputerUseTool`
@@ -298,9 +334,119 @@ Validation raises `ValueError` if `items` is set on a non-array type, if the obj
 
 ### `UnsupportedToolOptionError`
 
-`tessaract.UnsupportedToolOptionError`, a `ValueError` raised when a canonical tool option has no equivalent on the target provider, such as `WebSearchTool(max_uses=...)` on OpenAI.
+`tessaract.UnsupportedToolOptionError`, a `ValueError` (and a `TessaractError`) raised when a canonical tool option has no equivalent on the target provider, such as `WebSearchTool(max_uses=...)` on OpenAI.
 
 See [Tool calling](tool-calling.md).
+
+---
+
+## Errors
+
+`tessaract.errors`, all exported from `tessaract`. When a provider request fails, `send` raises an `APIError` subclass in place of the provider SDK's exception, so one `except` clause handles every provider. The SDK's exception is in `raw` and is the error's `__cause__`. Errors in your own input, such as an unregistered prefix, are still `ValueError` or `TypeError`.
+
+```python
+import time
+from tessaract import APIError, AuthenticationError, RateLimitError
+
+try:
+    response = client.send(model="g/gemini-4-neon", input=history)
+except RateLimitError as error:
+    time.sleep(error.retry_after or 10)
+except AuthenticationError:
+    raise SystemExit("Check your API key.")
+except APIError as error:
+    print(error.provider, error.status_code, error.code, error.message)
+```
+
+| Attribute | Description |
+| --- | --- |
+| `message` | The provider's error message |
+| `provider` | `"openai"`, `"anthropic"`, `"google"` or `"openrouter"` |
+| `status_code` | The HTTP status, or `None` when no response came back |
+| `code` | The provider's error code or type, e.g. `"rate_limit_error"` (Anthropic), `"context_length_exceeded"` (OpenAI), `"RESOURCE_EXHAUSTED"` (Google) |
+| `request_id` | The provider's request ID, when it sends one |
+| `retry_after` | Seconds to wait before retrying, from the `Retry-After` header, when sent |
+| `retryable` | `True` for connection errors, timeouts, 408, 409, 429 and 5xx |
+| `body` | The error response body, decoded from JSON when possible |
+| `raw` | The provider SDK's exception |
+
+| Error | Raised for |
+| --- | --- |
+| `TessaractError` | Base class of every Tessaract error |
+| `UnsupportedToolOptionError` | A tool option the provider has no equivalent for (also a `ValueError`); raised before any request |
+| `HistoryConversionError` | The input has an item from another provider with no portable form, such as a computer use call (also a `ValueError`); raised before any request. See [History from another provider](#history-from-another-provider) |
+| `APIError` | Any failed provider request |
+| `APIConnectionError` | No response: the connection failed or dropped |
+| `APITimeoutError` | The request timed out (an `APIConnectionError`) |
+| `APIStatusError` | An HTTP error response; the classes below name the common statuses |
+| `BadRequestError` | 400 |
+| `AuthenticationError` | 401, and Gemini's 400 for an invalid or expired API key |
+| `PaymentRequiredError` | 402: no credits left (OpenRouter) |
+| `PermissionDeniedError` | 403 |
+| `NotFoundError` | 404, e.g. an unknown model |
+| `ConflictError` | 409 |
+| `RequestTooLargeError` | 413 |
+| `UnprocessableEntityError` | 422 |
+| `RateLimitError` | 429 |
+| `InternalServerError` | 5xx |
+| `OverloadedError` | 503 and 529 (an `InternalServerError`) |
+
+The SDKs retry some failures before Tessaract sees them; set `max_retries` on the provider to change that. In a stream, a request that fails before it starts raises while you iterate; an error the provider reports inside a started stream is a `response.failed` event.
+
+---
+
+## Saving history
+
+`tessaract.dump_history(history)` returns a history as JSON-serializable data, and `tessaract.load_history(data)` rebuilds it, so you can store a conversation and resume it later, even between a function call and its result:
+
+```python
+import json
+from tessaract import dump_history, load_history
+
+with open("chat.json", "w") as f:
+    json.dump(dump_history(history), f)
+
+with open("chat.json") as f:
+    history = load_history(json.load(f))
+```
+
+Every item is kept, with its provider-native `raw` payload and the `provider` that produced it: reasoning, encrypted content, IDs and Gemini thought signatures replay as before. After loading, `raw` holds that payload as a dict (or a list of dicts) in the shape the provider's API accepts, instead of an SDK object. Bytes, such as a screenshot, are saved as base64. A loaded history can be sent to another provider too, as described below.
+
+---
+
+## History from another provider
+
+You can send a history to a different provider than the one that produced it, for example to start a task on Gemini and finish it with an open model on OpenRouter. Native payloads only work on the provider that produced them, so `send` compares each output item's `provider` with the provider the request goes to, and converts the items that don't match:
+
+| Item from another provider | Sent as |
+| --- | --- |
+| `AssistantMessage`, `TextOutputItem`, and a `ProviderOutputItem` holding an OpenAI or OpenRouter message (one with a refusal) | An assistant message with the text only, refusals included. Annotations and native fields are left out |
+| `FunctionCallOutputItem` | A native function call built from `call_id`, `name` and `arguments`. On Gemini it gets the placeholder thought signature Google documents for calls Gemini didn't make |
+| `ReasoningOutputItem` | Left out. Reasoning is encrypted or signed for the provider that produced it |
+| `WebSearchCallOutputItem`, a `ShellCallOutputItem` with `executed_by="provider"`, any other `ProviderOutputItem` | Left out. The provider ran these itself, and no other provider can read them. Messages that used their results are still sent |
+| `ComputerCallOutputItem`, a `ShellCallOutputItem` with `executed_by="client"` | Raises `HistoryConversionError`, since the call and the result you sent for it have no portable form |
+
+Your own input items (`UserMessage`, `SystemPrompt`, `FunctionToolResult`) are canonical and need no conversion. Items whose `provider` is `None`, and items from the provider the request goes to, are replayed natively, so a mixed history keeps everything it can: switch back to the first provider and its own reasoning and signatures are sent again.
+
+Whenever it converts something, `send` issues a `tessaract.HistoryConversionWarning` (a `UserWarning`) that names the providers and counts what was converted and what was left out:
+
+```text
+HistoryConversionWarning: The input has items from google; they were converted for openrouter. Sent in a
+portable form: 2 function_call, 1 message. Left out, since only the provider that produced them can read
+them: 3 reasoning. See tessaract.HistoryConversionWarning.
+```
+
+Python shows a warning once per call site by default. Use the `warnings` module to change that:
+
+```python
+import warnings
+import tessaract
+
+warnings.simplefilter("error", tessaract.HistoryConversionWarning)   # refuse: raise instead of converting
+warnings.simplefilter("ignore", tessaract.HistoryConversionWarning)  # convert silently
+```
+
+As an error, the warning is raised before any request is sent. The model on the new provider doesn't see the earlier reasoning, and the converted turns aren't in the provider's prompt cache, so the first request after a switch can cost more.
 
 ---
 
@@ -359,7 +505,7 @@ Use `SystemPrompt(content="...")` in an input list to provide system instruction
 
 ### `ProviderToolResult`
 
-`tessaract.ProviderToolResult`, a native input item sent unchanged: `provider` (`"openai" | "anthropic"`) and `item: dict`. On Anthropic, an item without a `role` is sent as a content block in a user turn. Sending it to another provider raises `ValueError`.
+`tessaract.ProviderToolResult`, a native input item sent unchanged: `provider` (`"openai"`, `"anthropic"`, `"google"` or `"openrouter"`) and `item: dict`. On Anthropic, an item without a `role` is sent as a content block in a user turn; on Gemini, as a part in a user turn. Sending it to another provider raises `ValueError`.
 
 ### `FunctionToolResult`
 
@@ -384,7 +530,7 @@ Use `SystemPrompt(content="...")` in an input list to provide system instruction
 | --- | --- | --- |
 | `id` | `str` | Provider response ID |
 | `model` | `str` | Model name |
-| `provider` | `"openai" \| "anthropic" \| None` | Which provider produced the response |
+| `provider` | `"openai" \| "anthropic" \| "google" \| "openrouter" \| None` | Which provider produced the response |
 | `status` | `ResponseStatus \| None` | Canonical status: `"completed"` when the model finished its turn (including when it stops to call tools), `"incomplete"` when the output stopped early. `None` when the provider reports nothing Tessaract can map |
 | `incomplete_reason` | `IncompleteReason \| None` | Why the response is incomplete. `None` unless `status` is `"incomplete"`, and also `None` when the provider gives no reason |
 | `output` | `list[OutputType]` | Typed output items, in order |
@@ -444,20 +590,20 @@ A `str` enum, in `tessaract.types.response`:
 
 ## Output items
 
-`tessaract.types.output_types`. Every item has a `type` discriminator and a `raw` field that holds the native provider object, which is used to replay the item in the history.
+`tessaract.types.output_types`. Every item has a `type` discriminator, a `raw` field that holds the native provider object, which is used to replay the item in the history, and a `provider` field: the provider that produced it (`"openai"`, `"anthropic"`, `"google"` or `"openrouter"`). `send` sets `provider` on every item of a response, including the `TextOutputItem`s inside an `AssistantMessage`. On an item you build yourself it can be `None`, which is treated as coming from whichever provider you send it to. See [History from another provider](#history-from-another-provider).
 
 | Class | `type` | Fields |
 | --- | --- | --- |
-| `AssistantMessage` | `"assistant_message"` | `role="assistant"`, `content: list[TextOutputItem]`, `raw` |
-| `TextOutputItem` | `"text"` | `text: str`, `annotations: list[Annotation]`, `raw` |
-| `ReasoningOutputItem` | `"reasoning"` | `id`, `text` (the summary), `content` (the raw reasoning), `raw` |
-| `FunctionCallOutputItem` | `"function_call"` | `call_id`, `name`, `arguments: dict`, `raw` |
+| `AssistantMessage` | `"assistant_message"` | `role="assistant"`, `content: list[TextOutputItem]`, `provider`, `raw` |
+| `TextOutputItem` | `"text"` | `text: str`, `annotations: list[Annotation]`, `provider`, `raw` |
+| `ReasoningOutputItem` | `"reasoning"` | `id`, `text` (the summary), `content` (the raw reasoning), `provider`, `raw` |
+| `FunctionCallOutputItem` | `"function_call"` | `call_id`, `name`, `arguments: dict`, `provider`, `raw` |
 | `ComputerCallOutputItem` | `"computer_call"` | `call_id`, `actions: list[ComputerAction]` (see [the action table](tool-calling.md#computer-use)), `status`, `safety_checks: list[SafetyCheck]` (`id`, `code`, `message`; OpenAI only), `provider`, `raw` |
 | `ShellCallOutputItem` | `"shell_call"` | `call_id`, `executed_by` (`"client"`: answer with a `ShellToolResult`; `"provider"`: it already ran), `commands: list[str]`, `output: list[ShellCommandOutput]` (provider calls), `file_ids` and `error` (Anthropic provider calls), `timeout_ms`, `max_output_length` (OpenAI), `restart` (Anthropic), `status`, `provider`, `raw` |
 | `WebSearchCallOutputItem` | `"web_search_call"` | `call_id`, `status` (`"in_progress"`, `"searching"`, `"completed"` or `"failed"`), `action` (`"search"`, `"open_page"` or `"find_in_page"`), `queries: list[str]`, `url`, `pattern`, `sources: list[WebSource]` (`url`, `title`, `page_age`), `error`, `provider`, `raw` |
-| `ProviderOutputItem` | `"provider_output"` | `provider_type` (the native item type), `raw` |
+| `ProviderOutputItem` | `"provider_output"` | `provider_type` (the native item type), `provider`, `raw` |
 
-The OpenAI adapter returns an assistant message as a `ProviderOutputItem` (`provider_type="message"`) when it contains anything other than plain `output_text`, such as refusals or annotations and citations. It still replays correctly, and you can inspect it through `.raw`.
+The OpenAI and OpenRouter adapters return an assistant message as a `ProviderOutputItem` (`provider_type="message"`) when it contains anything other than `output_text`, such as a refusal. Annotations and citations stay on the `AssistantMessage`. It still replays correctly, and you can inspect it through `.raw`.
 
 The Anthropic adapter returns neighbouring text blocks as one `AssistantMessage` whose `raw` is the list of native text blocks. Thinking blocks become `ReasoningOutputItem`s with `id=None`. A web search's `server_tool_use` and `web_search_tool_result` blocks become one `WebSearchCallOutputItem` whose `raw` is the list of both blocks. A code execution `bash_code_execution` call and its result block become one `ShellCallOutputItem` with `executed_by="provider"`. A `tool_use` block with `toolset_name: "computer"` becomes a `ComputerCallOutputItem` with one action, and a `bash` `tool_use` block becomes a `ShellCallOutputItem` when the request has a `ShellTool`. `redacted_thinking`, other server tool blocks and any other block types become `ProviderOutputItem`s. Unknown OpenAI output item types are also returned as `ProviderOutputItem`s. An OpenAI `shell_call` in a container and its `shell_call_output` become one `ShellCallOutputItem` with `executed_by="provider"`, whose `raw` is the list of both items.
 

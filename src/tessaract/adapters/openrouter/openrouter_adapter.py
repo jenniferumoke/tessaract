@@ -4,7 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from ...errors import UnsupportedToolOptionError
+from ...errors import APIConnectionError, APIError, UnsupportedToolOptionError, retry_after_seconds
 from ...providers.openrouter_provider import OpenRouterProvider
 from ...tools.computer import ComputerUseTool
 from ...tools.function import InputSchema, Property
@@ -143,6 +143,17 @@ class OpenRouterAdapter(Adapter):
 
     def map_assistant_message(self, item: AssistantMessageProtocol):
         return self._native_item(item.raw)
+
+    def map_portable_text(self, text: str) -> dict[str, Any]:
+        return {"type": "message", "role": "assistant", "content": text}
+
+    def map_portable_function_call(self, item: FunctionCallOutputItem) -> dict[str, Any]:
+        return {
+            "type": "function_call",
+            "call_id": item.call_id,
+            "name": item.name,
+            "arguments": json.dumps(item.arguments),
+        }
 
     def map_output_item(self, item: OutputItem) -> Any:
         return self._native_item(item.raw)
@@ -631,6 +642,36 @@ class OpenRouterAdapter(Adapter):
 
         # request_options are keyword arguments of responses.send(), e.g. provider, models or plugins
         return {**provider_options, **canonical_params}
+
+    def map_error(self, exc: BaseException) -> APIError | None:
+        from openrouter import errors
+
+        if isinstance(exc, errors.NoResponseError):
+            return APIConnectionError(exc.message, provider=self.provider_name, raw=exc)
+        if not isinstance(exc, errors.OpenRouterError):
+            return super().map_error(exc)
+
+        try:
+            body: Any = json.loads(exc.body)
+        except (TypeError, ValueError):
+            body = exc.body
+        error = body.get("error") if isinstance(body, dict) else None
+        # the body's message; the SDK's fallback error appends the status and body to it
+        message = (error.get("message") if isinstance(error, dict) else None) or exc.message
+        code = getattr(getattr(getattr(exc, "data", None), "error", None), "code", None)
+        fields: dict[str, Any] = {
+            # OpenRouter's code is usually the HTTP status again
+            "code": str(code) if code is not None and code != exc.status_code else None,
+            "request_id": exc.headers.get("request-id") or exc.headers.get("x-request-id"),
+            "retry_after": retry_after_seconds(exc.headers),
+            "body": body,
+            "raw": exc,
+        }
+
+        # a 2xx response the SDK couldn't validate isn't an HTTP error
+        if isinstance(exc, errors.ResponseValidationError) or exc.status_code < 400:
+            return APIError(message, provider=self.provider_name, status_code=exc.status_code, **fields)
+        return self._status_error(exc.status_code, message, **fields)
 
     def generate_sync(self, request: Request) -> OpenRouterResponse:
         kwargs = self._build_request_kwargs(request)

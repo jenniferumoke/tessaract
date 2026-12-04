@@ -29,7 +29,7 @@ pytestmark = pytest.mark.live
 MODELS = {
     "openai": os.environ.get("TESSARACT_LIVE_OPENROUTER_OPENAI_MODEL", "openai/gpt-5-mini"),
     "anthropic": os.environ.get("TESSARACT_LIVE_OPENROUTER_ANTHROPIC_MODEL", "anthropic/claude-haiku-4.5"),
-    "open": os.environ.get("TESSARACT_LIVE_OPENROUTER_OPEN_MODEL", "qwen/qwen3-235b-a22b-thinking-2507"),
+    "open": os.environ.get("TESSARACT_LIVE_OPENROUTER_OPEN_MODEL", "qwen/qwen4-35b-a3b"),
 }
 
 WEATHER = FunctionTool(

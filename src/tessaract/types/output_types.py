@@ -4,7 +4,14 @@ from pydantic import BaseModel, Field
 
 from .computer_actions import ComputerAction
 
+ProviderName: TypeAlias = Literal["anthropic", "openai", "openrouter", "google"]
+
 class OutputItem(BaseModel):
+    '''An item of a response. Every output item has a provider field: the provider that produced it.
+
+        A history item from another provider is converted to a portable form before it's sent (see send).
+        Items whose provider is optional get it when the response arrives; None is treated as native.
+    '''
     raw: Any
 
 class Annotation(BaseModel):
@@ -15,7 +22,7 @@ class Annotation(BaseModel):
     title: str | None = None
     cited_text: str | None = None
 
-    provider: Literal["anthropic", "openai", "openrouter"]
+    provider: Literal["anthropic", "openai", "openrouter", "google"]
 
     provider_metadata: dict[str, Any] = Field(
         default_factory=dict,
@@ -27,24 +34,28 @@ class TextOutputItem(OutputItem):
     annotations: list[Annotation] = Field(
         default_factory=list,
     )
+    provider: ProviderName | None = None
 
 class AssistantMessage(BaseModel):
     type: Literal["assistant_message"] = "assistant_message"
     role: Literal["assistant"] = "assistant"
     content: TextOutputItem | list[TextOutputItem]
     raw: Any
+    provider: ProviderName | None = None
 
 class ReasoningOutputItem(OutputItem):
     type: Literal["reasoning"] = "reasoning"
     id: str | None = None
     text: str | list | None = None
     content: str | list | None = None
+    provider: ProviderName | None = None
 
 class FunctionCallOutputItem(OutputItem):
     type: Literal["function_call"] = "function_call"
     call_id: str
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+    provider: ProviderName | None = None
 
 class WebSource(BaseModel):
     url: str
@@ -73,7 +84,7 @@ class WebSearchCallOutputItem(OutputItem):
     pattern: str | None = None
     sources: list[WebSource] = Field(default_factory=list)
     error: str | None = None
-    provider: Literal["anthropic", "openai", "openrouter"]
+    provider: Literal["anthropic", "openai", "openrouter", "google"]
 
 class SafetyCheck(BaseModel):
     '''A check the provider wants you to confirm before running a computer call (OpenAI only).
@@ -131,11 +142,12 @@ class ShellCallOutputItem(OutputItem):
     max_output_length: int | None = None
     restart: bool = False
     status: Literal["in_progress", "completed", "incomplete"] | None = None
-    provider: Literal["anthropic", "openai", "openrouter"]
+    provider: Literal["anthropic", "openai", "openrouter", "google"]
 
 class ProviderOutputItem(OutputItem):
     type: Literal["provider_output"] = "provider_output"
     provider_type: str
+    provider: ProviderName | None = None
 
 OutputType: TypeAlias = (
     AssistantMessage | 

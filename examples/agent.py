@@ -9,6 +9,10 @@ Run with OpenAI (the default):
 Run with Anthropic:
     export ANTHROPIC_API_KEY=sk-ant-...
     TESSARACT_MODEL=ant/claude-opus-5-5 uv run --extra anthropic python examples/agent.py
+
+Run with Gemini:
+    export GEMINI_API_KEY=...
+    TESSARACT_MODEL=g/gemini-4-neon uv run --extra google python examples/agent.py
 """
 
 import json
@@ -25,7 +29,7 @@ from tessaract import (
     UserMessage,
 )
 
-# "oai/<model>" for OpenAI, "ant/<model>" for Anthropic
+# "oai/<model>" for OpenAI, "ant/<model>" for Anthropic, "g/<model>" for Gemini
 MODEL = os.environ.get("TESSARACT_MODEL", "oai/gpt-5.6-luna")
 MAX_TOKENS = 16_000
 INSTRUCTIONS = "You are a helpful assistant. Use tools when they help; be concise."
@@ -79,6 +83,9 @@ def make_client() -> Tessaract:
     if prefix == "ant":
         from tessaract import AnthropicProvider
         return Tessaract(providers={"ant": AnthropicProvider()})  # reads ANTHROPIC_API_KEY
+    if prefix == "g":
+        from tessaract import GoogleProvider
+        return Tessaract(providers={"g": GoogleProvider()})  # reads GOOGLE_API_KEY or GEMINI_API_KEY
 
     from tessaract import OpenAIProvider
     return Tessaract(providers={"oai": OpenAIProvider()})  # reads OPENAI_API_KEY

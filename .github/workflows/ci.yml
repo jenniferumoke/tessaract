@@ -37,7 +37,7 @@ jobs:
           .venv-none/bin/python -m pip install "$wheel"
           .venv-none/bin/python -I -c 'import tessaract; print("Installed package works with no extras")'
 
-          for extra in openai:OpenAIProvider anthropic:AnthropicProvider openrouter:OpenRouterProvider; do
+          for extra in openai:OpenAIProvider anthropic:AnthropicProvider openrouter:OpenRouterProvider google:GoogleProvider; do
             name="${extra%%:*}"
             provider="${extra##*:}"
             python -m venv ".venv-$name"
@@ -60,7 +60,7 @@ jobs:
         run: python -m pip install --upgrade pip==26.2.2
       
       - name: Install packages with test dependencies
-        run: python -m pip install -e ".[openai,anthropic,openrouter]" pytest pytest-cov
+        run: python -m pip install -e ".[openai,anthropic,openrouter,google]" pytest pytest-cov
 
       - name: Run tests (live API tests are excluded by default)
         run: pytest --cov=tessaract --cov-report=term-missing
@@ -77,7 +77,7 @@ jobs:
         run: python -m pip install --upgrade pip==26.2.2
 
       - name: Install packages with type checker
-        run: python -m pip install -e ".[openai,anthropic,openrouter]" pyright==1.1.414
+        run: python -m pip install -e ".[openai,anthropic,openrouter,google]" pyright==1.1.414
 
       - name: Type check the library, examples and public API usage (what Pylance reports in editors)
         run: pyright src examples tests/typing
