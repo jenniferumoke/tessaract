@@ -1,6 +1,6 @@
 # Getting started
 
-This guide covers installing Tessaract, configuring the OpenAI and Anthropic providers, sending requests, and keeping conversation history across turns.
+This guide covers installing Tessaract, configuring the OpenAI, Anthropic, Google Gemini and OpenRouter providers, sending requests, keeping conversation history across turns and across providers, and handling errors.
 
 ## Installation
 
@@ -11,13 +11,14 @@ python -m pip install "tessaract[openai]"             # OpenAI
 python -m pip install "tessaract[anthropic]"          # Anthropic
 python -m pip install "tessaract[openai,anthropic]"   # both
 python -m pip install "tessaract[openrouter]"         # OpenRouter (preview)
+python -m pip install "tessaract[google]"             # Google Gemini (preview)
 ```
 
 If you use uv, add it to your project with `uv add "tessaract[openai,anthropic]"`.
 
 To work from a checkout of this repository, run `uv sync --extra openai --extra anthropic` (the repository requires uv 0.13.5 or later; `uv self update` upgrades it) or `python -m pip install -e ".[openai,anthropic]"` from the repository root.
 
-Each extra installs that vendor's SDK. Tessaract imports an SDK only when you create its provider, so installing the core package alone is possible, but `OpenAIProvider` and `AnthropicProvider` raise an `ImportError` that names the missing extra.
+Each extra installs that vendor's SDK. Tessaract imports an SDK only when you create its provider, so installing the core package alone is possible, but each provider raises an `ImportError` that names its missing extra.
 
 ## Configure a provider
 
@@ -26,6 +27,8 @@ Set the API key for each provider you use in your shell:
 ```bash
 export OPENAI_API_KEY="your-openai-key"
 export ANTHROPIC_API_KEY="your-anthropic-key"
+export GOOGLE_API_KEY="your-gemini-key"          # or GEMINI_API_KEY
+export OPENROUTER_API_KEY="your-openrouter-key"
 ```
 
 ```python
@@ -60,11 +63,39 @@ client = Tessaract(providers={"oai": OpenAIProvider(), "ant": AnthropicProvider(
 client.send(model="ant/claude-opus-5-5", input="Hi")
 ```
 
-You can register both and switch between them by changing only the model prefix. Requests, history, tools and reasoning use the same Tessaract types on both.
+You can register several providers and switch between them by changing only the model prefix. Requests, history, tools and reasoning use the same Tessaract types on all of them.
+
+### Google Gemini (preview)
+
+`GoogleProvider` builds a `google.genai.Client` and reads `GOOGLE_API_KEY`, then `GEMINI_API_KEY`, when you don't pass `api_key`. To use Gemini Enterprise (Vertex AI) with your Google Cloud credentials instead of a key, pass `provider_args={"vertexai": True, "project": "my-project", "location": "global"}`.
+
+```python
+from tessaract import GoogleProvider, Tessaract
+
+client = Tessaract(providers={"g": GoogleProvider()})
+
+client.send(model="g/gemini-4-neon", input="Hi")
+```
+
+Gemini signs parts of its output with *thought signatures* and needs them back on the next turn. They're kept in each output item's `raw`, so appending `response.output` to the history is all you do. See [`GoogleProvider`](api-reference.md#googleprovider) for how tools, reasoning and caching map to Gemini.
+
+### OpenRouter (preview)
+
+`OpenRouterProvider` reaches hundreds of models, open-weight ones included, through OpenRouter's Responses API. It reads `OPENROUTER_API_KEY`. Keep OpenRouter's own model ID after the prefix: only the first `/` separates the prefix, so `"or/qwen/qwen3-coder-next"` sends `qwen/qwen3-coder-next`.
+
+```python
+from tessaract import OpenRouterProvider, Tessaract
+
+client = Tessaract(providers={"or": OpenRouterProvider()})
+
+client.send(model="or/qwen/qwen3-coder-next", input="Hi")
+```
+
+The OpenRouter SDK retries a failed connection with a backoff that can last up to an hour, so an unreachable network can look like a hang. Pass `provider_args={"retry_config": RetryConfig(...)}` to shorten it, or `max_retries=0` to turn retries off. See [`OpenRouterProvider`](api-reference.md#openrouterprovider).
 
 ### Passing options to the SDK client
 
-Both providers take the same client options. `OpenAIProvider` builds an `openai.OpenAI` client. The common client options are fields on the provider, and they're passed to the SDK when they're set:
+Every provider takes the same typed client options (`api_key`, `base_url`, `timeout`, `max_retries`, `default_headers`, `default_query`) plus `provider_args` for anything else. `GoogleProvider` and `OpenRouterProvider` translate them to their SDK's arguments; see the [API reference](api-reference.md#providers). `OpenAIProvider` builds an `openai.OpenAI` client. The common client options are fields on the provider, and they're passed to the SDK when they're set:
 
 ```python
 OpenAIProvider(
@@ -96,13 +127,15 @@ AnthropicProvider(
 
 ### API key
 
-If you don't pass `api_key`, `OpenAIProvider` reads the `OPENAI_API_KEY` environment variable and `AnthropicProvider` reads `ANTHROPIC_API_KEY`. If neither is set, the provider raises `ValueError` when you create it, before any request is made:
+If you don't pass `api_key`, each provider reads its environment variable: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) and `OPENROUTER_API_KEY`. If it isn't set, the provider raises `ValueError` when you create it, before any request is made:
 
 ```python
 client = Tessaract(
     providers={
         "oai": OpenAIProvider(),      # uses $OPENAI_API_KEY
         "ant": AnthropicProvider(),   # uses $ANTHROPIC_API_KEY
+        "g": GoogleProvider(),        # uses $GOOGLE_API_KEY or $GEMINI_API_KEY
+        "or": OpenRouterProvider(),   # uses $OPENROUTER_API_KEY
     }
 )
 ```
@@ -124,7 +157,7 @@ print(response.id)            # provider response id
 print(response.usage)         # normalized token counts
 ```
 
-Every response has a canonical `status` (`"completed"`, `"incomplete"`, ...). When the output stopped early, `incomplete_reason` says why, the same way on both providers:
+Every response has a canonical `status` (`"completed"`, `"incomplete"`, ...). When the output stopped early, `incomplete_reason` says why, the same way on every provider:
 
 ```python
 if response.status == "incomplete":
@@ -161,9 +194,9 @@ if isinstance(response, AnthropicResponse):
 client.send(model="ant/claude-opus-5-5", input="Tell me about the sea.", instructions="Answer like a pirate.")
 ```
 
-On OpenAI it's the native `instructions` parameter, so it applies to this request only and isn't carried forward with `previous_response_id`. `request_options={"instructions": ...}` still works on OpenAI. If you set both, `instructions=` wins. Anthropic has no native `instructions` option, so `request_options={"instructions": ...}` raises a `ValueError` on Anthropic that points to `instructions=`. On Anthropic, `instructions=` isn't stored anywhere, so pass it on every request.
+On OpenAI it's the native `instructions` parameter, so it applies to this request only and isn't carried forward with `previous_response_id`. `request_options={"instructions": ...}` still works on OpenAI. If you set both, `instructions=` wins. Anthropic has no native `instructions` option, so `request_options={"instructions": ...}` raises a `ValueError` on Anthropic that points to `instructions=`. On Anthropic, `instructions=` isn't stored anywhere, so pass it on every request. On OpenRouter it's the native `instructions` parameter, and on Gemini the first part of `system_instruction`.
 
-You can also put `SystemPrompt` items in `input`. On OpenAI they're system messages in the conversation; on Anthropic they're moved to the top-level `system` parameter after `instructions`. Set `cache=True` on a `SystemPrompt` to cache the prompt up to the end of it; see [Prompt caching](#prompt-caching).
+You can also put `SystemPrompt` items in `input`. On OpenAI and OpenRouter they're system messages in the conversation; on Anthropic they're moved to the top-level `system` parameter after `instructions`, and on Gemini to `system_instruction`. Set `cache=True` on a `SystemPrompt` to cache the prompt up to the end of it; see [Prompt caching](#prompt-caching).
 
 ### `request_options`: native pass-through
 
@@ -195,7 +228,7 @@ Canonical parameters (`model`, `input`, `tools`, `reasoning`, `max_tokens`, `ins
 
 ### Prompt caching
 
-Both providers cache a prompt prefix up to a *breakpoint*, so a later request that starts with the same bytes reads it from the cache instead of processing it again. Tessaract configures this in two places: `cache=CacheOptions(...)` on `send()` for the request, and `cache=True` on an input item or tool to put a breakpoint at the end of it.
+OpenAI and Anthropic cache a prompt prefix up to a *breakpoint*, so a later request that starts with the same bytes reads it from the cache instead of processing it again. Tessaract configures this in two places: `cache=CacheOptions(...)` on `send()` for the request, and `cache=True` on an input item or tool to put a breakpoint at the end of it. Gemini caches prompt prefixes automatically and ignores both; pass an explicit cache as `request_options={"cached_content": name}`. OpenRouter doesn't support caching options yet and raises `NotImplementedError`.
 
 ```python
 from tessaract import CacheOptions, SystemPrompt
@@ -289,7 +322,7 @@ response = client.send(model="oai/gpt-5.6-luna", input=history)
 print(response.output_text)   # "Your name is Ada."
 ```
 
-Every output item keeps the provider's native object in `.raw`. When you send it back, Tessaract passes the raw object as-is, so the history stays lossless. For Anthropic, the adapter also groups the replayed blocks into the alternating user and assistant turns the Messages API expects. History is tied to the provider that produced it: replay output items only to the same provider. Reasoning items, message IDs and anything else the provider needs for the next turn are preserved.
+Every output item keeps the provider's native object in `.raw`. When you send it back, Tessaract passes the raw object as-is, so the history stays lossless. For Anthropic and Gemini, the adapter also groups the replayed items into the alternating user and assistant turns the API expects. Reasoning items, message IDs, thought signatures and anything else the provider needs for the next turn are preserved. Each item also records the provider that produced it in `item.provider`, which lets you [switch providers mid-conversation](#switching-providers-mid-conversation).
 
 > Append **all** of `response.output`, not only the text. Reasoning models perform best, and function calling only works, when earlier reasoning items and function calls are sent back with their results.
 
@@ -324,6 +357,76 @@ while True:
 ```
 
 The loop sends the full conversation on each turn. It stores every item in `response.output`, so a follow-up question has the context from earlier replies. No tools are involved.
+
+### Saving and resuming a conversation
+
+`dump_history` turns a history into JSON data and `load_history` turns it back, so a conversation can outlive the process:
+
+```python
+import json
+from tessaract import dump_history, load_history
+
+with open("chat.json", "w") as f:
+    json.dump(dump_history(history), f)
+
+# later, or in another process
+with open("chat.json") as f:
+    history = load_history(json.load(f))
+history.append(UserMessage(content="Where were we?"))
+response = client.send(model="oai/gpt-6-luna", input=history)
+```
+
+The native payloads are saved too, so the loaded history replays exactly like the original. See [Saving history](api-reference.md#saving-history).
+
+### Switching providers mid-conversation
+
+You can send a history to a different provider than the one that produced it. Tessaract converts the other provider's items, and issues a `HistoryConversionWarning` saying what it did:
+
+```python
+from tessaract import GoogleProvider, OpenRouterProvider, Tessaract, UserMessage
+
+client = Tessaract(providers={"g": GoogleProvider(), "or": OpenRouterProvider()})
+
+history = [UserMessage(content="Plan a three-day trip to Lisbon.")]
+history.extend(client.send(model="g/gemini-4-neon", input=history).output)
+
+history.append(UserMessage(content="Now make it cheaper."))
+response = client.send(model="or/qwen/qwen3-coder-next", input=history)
+# HistoryConversionWarning: The input has items from google; they were converted for openrouter.
+# Sent in a portable form: 1 message. See tessaract.HistoryConversionWarning.
+```
+
+Messages and function calls are rebuilt in the new provider's format, so a switch works even between a function call and its result. Reasoning and server tool items, such as a web search, are left out: they're encrypted or signed for the provider that produced them. Switching back sends the first provider's items natively again.
+
+To refuse the conversion instead, make the warning an error, and the request is never sent:
+
+```python
+import warnings
+import tessaract
+
+warnings.simplefilter("error", tessaract.HistoryConversionWarning)
+```
+
+See [History from another provider](api-reference.md#history-from-another-provider) for what happens to each kind of item.
+
+## Handling errors
+
+A failed request raises a `tessaract.APIError` on every provider, so you don't import each SDK's exceptions. Subclasses name the cause:
+
+```python
+from tessaract import APIError, AuthenticationError, RateLimitError
+
+try:
+    response = client.send(model="oai/gpt-6-luna", input=history)
+except AuthenticationError:
+    print("Check your API key.")
+except RateLimitError as error:
+    print(f"Rate limited; retry in {error.retry_after or 10}s.")
+except APIError as error:
+    print(f"{error.provider} failed: {error.message}")
+```
+
+Each error has the `provider`, the HTTP `status_code`, the provider's own `code`, and `retryable`, which is `True` for timeouts, connection errors, 408, 409, 429 and 5xx. The provider SDK's exception is in `error.raw`. Errors in your own input, such as an unregistered prefix, are still `ValueError` or `TypeError`. See [Errors](api-reference.md#errors) for every type and attribute.
 
 ## Inspecting output
 

@@ -15,7 +15,7 @@ from ..adapter import (
     SystemPromptProtocol
 )
 
-from ...errors import UnsupportedToolOptionError
+from ...errors import APIConnectionError, APIError, APITimeoutError, UnsupportedToolOptionError, retry_after_seconds
 from ...providers.anthropic_provider import AnthropicProvider
 
 from pydantic import ValidationError
@@ -168,6 +168,15 @@ class AnthropicAdapter(Adapter):
         return {
             "role": item.role,
             "content": [{"type": "text", "text": part.text} for part in parts]
+        }
+
+    def map_portable_text(self, text: str) -> dict[str, Any]:
+        return {"role": "assistant", "content": [{"type": "text", "text": text}]}
+
+    def map_portable_function_call(self, item: FunctionCallOutputItem) -> dict[str, Any]:
+        return {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": item.call_id, "name": item.name, "input": item.arguments}],
         }
 
     def _block_param(self, block) -> dict:
@@ -1191,6 +1200,29 @@ class AnthropicAdapter(Adapter):
 
     def _declares_shell_tool(self, request: Request) -> bool:
         return any(isinstance(tool, ShellTool) for tool in request.tools or [])
+
+    def map_error(self, exc: BaseException) -> APIError | None:
+        import anthropic
+
+        if isinstance(exc, anthropic.APIStatusError):
+            error = exc.body.get("error") if isinstance(exc.body, dict) else None
+            message = error.get("message") if isinstance(error, dict) else None
+            return self._status_error(
+                exc.status_code,
+                message or exc.message,
+                code=exc.type,
+                request_id=exc.request_id,
+                retry_after=retry_after_seconds(exc.response.headers),
+                body=exc.body,
+                raw=exc,
+            )
+        if isinstance(exc, anthropic.APITimeoutError):
+            return APITimeoutError(exc.message, provider=self.provider_name, raw=exc)
+        if isinstance(exc, anthropic.APIConnectionError):
+            return APIConnectionError(exc.message, provider=self.provider_name, raw=exc)
+        if isinstance(exc, anthropic.APIError):
+            return APIError(exc.message, provider=self.provider_name, body=exc.body, raw=exc)
+        return super().map_error(exc)
 
     def generate_sync(self, request: Request) -> AnthropicResponse:
         messages_api, kwargs = self._messages_api(self._build_request_kwargs(request))

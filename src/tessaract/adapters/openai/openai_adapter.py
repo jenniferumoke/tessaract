@@ -3,7 +3,7 @@ import json
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from ...errors import UnsupportedToolOptionError
+from ...errors import APIConnectionError, APIError, APITimeoutError, UnsupportedToolOptionError, retry_after_seconds
 from ...providers.openai_provider import OpenAIProvider
 from ...tools.computer import ComputerUseTool
 from ...tools.function import InputSchema, Property
@@ -110,6 +110,17 @@ class OpenAIAdapter(Adapter):
 
     def map_assistant_message(self, item: AssistantMessageProtocol):
         return item.raw
+
+    def map_portable_text(self, text: str) -> dict[str, Any]:
+        return {"role": "assistant", "content": text}
+
+    def map_portable_function_call(self, item: FunctionCallOutputItem) -> dict[str, Any]:
+        return {
+            "type": "function_call",
+            "call_id": item.call_id,
+            "name": item.name,
+            "arguments": json.dumps(item.arguments),
+        }
 
     def map_reasoning_params(self, reasoning: ReasoningParamsProtocol | None) -> "OpenAIReasoningParams | Omit | None":
         if reasoning is None:
@@ -870,6 +881,29 @@ class OpenAIAdapter(Adapter):
 
 
         return {**provider_options, **canonical_params}
+
+    def map_error(self, exc: BaseException) -> APIError | None:
+        import openai
+
+        if isinstance(exc, openai.APIStatusError):
+            body = exc.body.get("error", exc.body) if isinstance(exc.body, dict) else None
+            message = body.get("message") if isinstance(body, dict) else None
+            return self._status_error(
+                exc.status_code,
+                message or exc.message,
+                code=exc.code or exc.type,
+                request_id=exc.request_id,
+                retry_after=retry_after_seconds(exc.response.headers),
+                body=exc.body,
+                raw=exc,
+            )
+        if isinstance(exc, openai.APITimeoutError):
+            return APITimeoutError(exc.message, provider=self.provider_name, raw=exc)
+        if isinstance(exc, openai.APIConnectionError):
+            return APIConnectionError(exc.message, provider=self.provider_name, raw=exc)
+        if isinstance(exc, openai.APIError):
+            return APIError(exc.message, provider=self.provider_name, code=exc.code, body=exc.body, raw=exc)
+        return super().map_error(exc)
 
     def generate_sync(self, request: Request) -> OpenAIResponse:
 

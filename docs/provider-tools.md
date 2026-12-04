@@ -4,10 +4,10 @@ Provider tools are tools whose schema and implementation are defined by the mode
 
 Provider tools come in two kinds, depending on who runs them:
 
-- **Client-executed** tools are defined by the provider, but your code runs them. Each call comes back as an output item, your code carries it out, and you append a result to the history, as you do for a [function tool](tool-calling.md#handling-function-calls). Computer use works this way on both providers.
+- **Client-executed** tools are defined by the provider, but your code runs them. Each call comes back as an output item, your code carries it out, and you append a result to the history, as you do for a [function tool](tool-calling.md#handling-function-calls). Computer use works this way on OpenAI and Anthropic.
 - **Server-side** tools run entirely on the provider's servers. The call comes back in the response with its result already filled in, so you send nothing back. Web search is the typical example.
 
-Tessaract gives each provider tool one canonical type that works on both providers, so an agent can use OpenAI's and Anthropic's web search, shell or computer use tools without writing them twice. The provider's native tool is still what runs, so you keep its native behavior and performance.
+Tessaract gives each provider tool one canonical type that works on every provider that has the tool, so an agent can use OpenAI's and Anthropic's web search, shell or computer use tools without writing them twice. The provider's native tool is still what runs, so you keep its native behavior and performance.
 
 ## One tool, local or hosted
 
@@ -255,10 +255,10 @@ from tessaract import AnthropicProvider, OpenAIProvider, Tessaract
 client = Tessaract(providers={"ant": AnthropicProvider(), "oai": OpenAIProvider()})
 ```
 
-!!! warning "Hand off text, not history"
-    Output items replay from their native form (`.raw`), so items from one provider can't be sent to another: an Anthropic `web_search_call`, `shell_call`, `reasoning` or `function_call` item isn't valid in an OpenAI request. Keep one history per provider, and pass work between them as text: `response.output_text`, a `UserMessage`, or text you build from the canonical fields (`commands`, `output`, `sources`, `annotations`). `AssistantMessage` items are rebuilt from their text, so they also carry over.
+!!! warning "Server tool results don't move between providers"
+    You can send one provider's history to another: messages and function calls are converted, with a `HistoryConversionWarning` (see [History from another provider](api-reference.md#history-from-another-provider)). Server tool items are left out, though: an Anthropic `web_search_call` or a provider `shell_call` only exists on the provider that ran it, and reasoning stays behind too. A client-executed `computer_call` or `shell_call` raises `HistoryConversionError`. So when the next provider needs what a server tool found, pass it on as text: `response.output_text`, a `UserMessage`, or text you build from the canonical fields (`commands`, `output`, `sources`, `annotations`). The examples below do this.
 
-    Tool definitions do carry over. The same `WebSearchTool` or `ShellTool` works on both providers, except a `ProviderTool`, which is written for one provider.
+    Tool definitions do carry over. The same `WebSearchTool` or `ShellTool` works on every provider that has the tool, except a `ProviderTool`, which is written for one provider. Gemini has web search but no shell or computer use tool; OpenRouter has web search and a hosted shell.
 
 ### Generator and critic
 

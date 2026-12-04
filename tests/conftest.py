@@ -136,3 +136,73 @@ def openrouter_adapter(openrouter_provider):
 @pytest.fixture
 def openrouter_client(openrouter_provider):
     return Tessaract(providers={"or": openrouter_provider})
+
+
+class FakeGoogleAPI:
+    '''Serves Gemini REST and SSE responses over an httpx2 MockTransport and records each request.
+
+        Responses are served in order; the last one is repeated. A list is an SSE stream.
+    '''
+
+    def __init__(self):
+        from tests.fixtures import google as payloads
+
+        self.requests: list = []
+        self.responses: list[dict | list[dict]] = [payloads.response([{"text": "ok"}])]
+        self.status_code = 200
+
+    @property
+    def last_body(self) -> dict:
+        return json.loads(self.requests[-1].content)
+
+    def handler(self, request):
+        import httpx2
+
+        self.requests.append(request)
+        payload = self.responses[min(len(self.requests), len(self.responses)) - 1]
+
+        if isinstance(payload, list):
+            assert request.url.path.endswith(":streamGenerateContent")
+            assert request.url.params["alt"] == "sse"
+            body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in payload)
+            return httpx2.Response(
+                self.status_code, headers={"content-type": "text/event-stream"}, content=body,
+            )
+
+        return httpx2.Response(self.status_code, json=payload)
+
+
+@pytest.fixture
+def google_api():
+    return FakeGoogleAPI()
+
+
+@pytest.fixture
+def google_provider(google_api, monkeypatch):
+    pytest.importorskip("google.genai")
+    import httpx2
+
+    from tessaract import GoogleProvider
+
+    monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
+    monkeypatch.delenv("GOOGLE_GENAI_USE_ENTERPRISE", raising=False)
+    with httpx2.Client(transport=httpx2.MockTransport(google_api.handler)) as http_client:
+        provider = GoogleProvider(
+            api_key="test", max_retries=0, provider_args={"http_options": {"httpx_client": http_client}},
+        )
+        try:
+            yield provider
+        finally:
+            provider.client.close()
+
+
+@pytest.fixture
+def google_adapter(google_provider):
+    from tessaract.adapters.google.google_adapter import GoogleAdapter
+
+    return GoogleAdapter(google_provider)
+
+
+@pytest.fixture
+def google_client(google_provider):
+    return Tessaract(providers={"g": google_provider})

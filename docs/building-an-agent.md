@@ -326,7 +326,7 @@ What the Anthropic adapter does for you:
 
 To stop the loop on the right condition, you can also check `response.stop_reason == "tool_use"` on Anthropic responses, but looking for `function_call` items works on both providers.
 
-You can register both providers on one client and pick per request. Keep each conversation's history on one provider, because output items replay in their native form.
+You can register several providers on one client and pick per request, and a history can move between them: send a history that Gemini produced to an open model on OpenRouter, and its messages and function calls are converted to the new provider's format. Reasoning and server tool items stay behind, since only the provider that produced them can read them, and a `HistoryConversionWarning` lists what was converted. See [History from another provider](api-reference.md#history-from-another-provider).
 
 ---
 
@@ -335,6 +335,8 @@ You can register both providers on one client and pick per request. Keep each co
 | Concern | Recommendation |
 | --- | --- |
 | **Tool errors** | Catch exceptions in `execute()` and return `FunctionToolResult(call_id=..., result=str(exc), is_error=True)`. Models usually recover by retrying or asking the user. |
+| **Provider errors** | Catch `tessaract.APIError` around `send()`: it's the same on every provider. `error.retryable` says whether to retry, and `error.retry_after` how long to wait when the provider says. See [Handling errors](getting-started.md#handling-errors). |
+| **Long-running agents** | Save the history after every step with `dump_history`, and resume with `load_history`, so a crash or a failed request doesn't lose the work. See [Saving and resuming a conversation](getting-started.md#saving-and-resuming-a-conversation). |
 | **Runaway loops** | Keep a `MAX_STEPS` limit. |
 | **Growing context** | `history` grows with every turn. Trim or summarize old turns in long sessions, but never separate a `function_call` from its `FunctionToolResult`. |
 | **Bad arguments** | Use `strict=True` with a complete `required` list so the provider enforces the schema. Validate arguments again in your functions if they have side effects. |
@@ -342,7 +344,7 @@ You can register both providers on one client and pick per request. Keep each co
 | **Stateless mode** | If you run OpenAI with `request_options={"store": False}`, it can't look up earlier reasoning items by ID. Add `"include": ["reasoning.encrypted_content"]` so the reasoning items carry their encrypted content back in the history. Anthropic is stateless already, and thinking blocks carry their signature. |
 | **Truncated output** | `response.status == "incomplete"` means the answer stopped early. Check `response.incomplete_reason`: for `"max_tokens"`, raise `max_tokens`; for `"paused"`, append the output to the history and send again to let the model continue. |
 | **Prompt caching** | Pass `cache=CacheOptions()` to `send()` for automatic caching on both providers, and `cache=True` on the system prompt or last tool for a breakpoint on the stable prefix (on OpenAI, breakpoints need `gpt-5.6` or later). See [Prompt caching](getting-started.md#prompt-caching). |
-| **Debugging** | `response.raw_response` (and `event.raw_event` when streaming) holds the untouched OpenAI or Anthropic SDK object. |
+| **Debugging** | `response.raw_response` (and `event.raw_event` when streaming) holds the untouched provider SDK object. |
 | **Unmodeled output** | Items Tessaract doesn't model yet, such as messages with citations, come back as `ProviderOutputItem` with the native object in `.raw`. They still replay correctly in the history. |
 
 ## Where to go next

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from anthropic.types import Usage as AnthropicUsage
     from openai.types.responses.response_usage import ResponseUsage
     from openrouter.components.openresponsesresult import Usage as OpenRouterUsage
+    from google.genai.types import GenerateContentResponseUsageMetadata as GoogleUsage
 
 
 @dataclass
@@ -67,7 +68,7 @@ class Usage:
 class Response:
     id: str
     model: str
-    provider: Literal["anthropic", "openai", "openrouter"] | None = None
+    provider: Literal["anthropic", "openai", "openrouter", "google"] | None = None
 
     # keyword-only so the positional order of the other fields is unchanged
     status: ResponseStatus | None = field(default=None, kw_only=True)
@@ -162,3 +163,19 @@ class OpenRouterResponse(Response):
         '''What OpenRouter charged for the request, in credits (US dollars). None when it isn't reported.'''
         cost = getattr(self.provider_usage, "cost", None)
         return cost if isinstance(cost, (int, float)) else None
+
+
+@dataclass
+class GoogleResponse(Response):
+    provider: Literal["google"] = "google"  # pyright: ignore[reportIncompatibleVariableOverride]
+    # the candidate's finish reason, e.g. "STOP" or "MAX_TOKENS"; None when the prompt was blocked
+    finish_reason: str | None = field(default=None, kw_only=True)
+    provider_usage: GoogleUsage | None = field(default=None, repr=False)
+
+    @property
+    def input_tokens(self) -> int | None:
+        return self.usage.input_tokens if self.usage is not None else None
+
+    @property
+    def cached_input_tokens(self) -> int | None:
+        return self.usage.cached_input_tokens if self.usage is not None else None

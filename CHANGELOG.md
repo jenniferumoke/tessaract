@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed: provider errors are raised as Tessaract errors
+
+A failed provider request used to raise the provider SDK's exception (`openai.APIError`, `anthropic.APIError`, `google.genai.errors.APIError`, `openrouter.errors.OpenRouterError`, or an `httpx` error). It now raises a `tessaract.APIError` subclass on every provider: `AuthenticationError`, `RateLimitError`, `NotFoundError`, `APIConnectionError`, `APITimeoutError` and so on, with `provider`, `status_code`, `code`, `request_id`, `retry_after` and `retryable`. The SDK's exception is in `raw` and is the `__cause__`. Code that caught SDK exceptions must catch the Tessaract ones instead. Gemini's 400 for an invalid or expired API key is an `AuthenticationError`.
+
 ### Changed: native items that now have canonical types
 
 These items used to come back as `ProviderOutputItem`. They now come back as canonical types, so code that matched them inside `ProviderOutputItem` (`item.type == "provider_output" and item.provider_type == ...`) must match the new `type` instead. Replaying output into the history is unchanged.
@@ -25,6 +29,12 @@ Stream events changed the same way:
 - A web search's or code execution bash command's `server_tool_use` block no longer has its own `output_item.done`; the call's `output_item.done` arrives with its result block.
 
 ### Added
+
+- `GoogleProvider` and `GoogleAdapter`, built on the Google Gen AI SDK (`tessaract[google]`), for the Gemini Developer API and Gemini Enterprise, with `GoogleResponse`. It covers streaming and non-streaming responses, function tools, reasoning (thought summaries, `thinking_level` and `thinking_budget`) and `ProviderTool`s, and replays Gemini's thought signatures across turns. `WebSearchTool` maps to Grounding with Google Search, with sources and citations. `ComputerUseTool` and `ShellTool` raise `UnsupportedToolOptionError`; Gemini code execution is a `ProviderTool`. `examples/gemini_agent.py` runs Gemini agents as a self-check.
+- `dump_history` and `load_history` save a conversation history as JSON data and load it back, native payloads included, so a loaded history replays losslessly, including between a function call and its result. The Google adapter replays loaded Gemini parts with their thought signatures.
+- A history can be sent to a different provider than the one that produced it. Every output item now records its `provider` (`AssistantMessage`, `TextOutputItem`, `ReasoningOutputItem`, `FunctionCallOutputItem` and `ProviderOutputItem` gained an optional `provider` field, which `send` sets), and items from another provider are converted: messages and function calls are rebuilt from their canonical fields (on Gemini with Google's placeholder thought signature), and reasoning and server tool items are left out. Each conversion issues a `HistoryConversionWarning` listing what was converted and left out; make it an error with `warnings.simplefilter("error", HistoryConversionWarning)` to refuse the conversion. A client-executed computer or shell call from another provider raises `HistoryConversionError`. Previously, such a history failed with the target provider's validation error, or an SDK `ValidationError` on OpenRouter. Items with no `provider`, including histories saved before this change, replay natively as before.
+- `TessaractError`, the base class of every Tessaract error. `UnsupportedToolOptionError` is now one too, and is still a `ValueError`.
+- `"google"` is accepted as the provider of `ProviderTool`, `ProviderToolResult`, `Annotation` and the output items.
 
 - `OpenRouterProvider` and `OpenRouterAdapter`, built on the OpenRouter Python SDK (`tessaract[openrouter]`), with `OpenRouterResponse` and its `cost`. It covers streaming and non-streaming responses, function tools, `ProviderTool`s and reasoning, including encrypted reasoning that replays across turns. `WebSearchTool` and a `ShellTool` with a `ContainerEnvironment` map to OpenRouter's server tools. `ComputerUseTool` and a local `ShellTool` raise `UnsupportedToolOptionError`, since OpenRouter has no native equivalent. Prompt caching comes later.
 - `"openrouter"` is accepted as the provider of `ProviderTool`, `ProviderToolResult` and `Annotation`.
