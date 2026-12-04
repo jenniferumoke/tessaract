@@ -1,3 +1,4 @@
+import base64
 import sys
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
@@ -9,7 +10,6 @@ from ..errors import (
     APIError,
     APIStatusError,
     APITimeoutError,
-    HistoryConversionError,
     status_error_class,
 )
 
@@ -31,7 +31,7 @@ from ..tools.web_search import UserLocation, WebSearchTool
 
 if TYPE_CHECKING:
     from ..tools import Tool
-    from ..types.input_types import ComputerToolResult, ProviderToolResult, ShellToolResult
+    from ..types.input_types import ComputerToolResult, FunctionToolResult, ProviderToolResult, ShellToolResult
     from ..types.request import Request
     from ..types.response import Response
     from ..types.streaming.event_types import StreamEventUnion
@@ -108,6 +108,40 @@ class ReasoningProtocol(Protocol):
 PORTABLE_SHELL_FUNCTION = "shell"
 
 PortableShellForm: TypeAlias = Literal["shell", "function"]
+
+# the function a computer use call from another provider becomes, when it isn't sent as a native computer call
+PORTABLE_COMPUTER_FUNCTION = "computer"
+
+PortableComputerForm: TypeAlias = Literal["computer", "function"]
+
+# Anthropic scrolls by scroll-wheel clicks and OpenAI by pixels. A scroll converted between them counts one
+# click as this many pixels, a typical scroll-wheel step; the screenshot that follows shows where it landed.
+PIXELS_PER_SCROLL_CLICK = 100
+
+# A screenshot sent to a provider that can't take images in a function result is replaced by this text
+SCREENSHOT_PLACEHOLDER = "[A screenshot was taken here; this provider can't take images in a function result.]"
+
+
+def responses_computer_function_result(item: "ComputerToolResult", text: str) -> "FunctionToolResult":
+    '''The "computer" function's result for the Responses API (OpenAI and OpenRouter): text and an input_image.
+
+        function_call_output has no error flag, and an error result is sent as JSON, which would hold the image
+        as text, so an error is said in the text instead.
+    '''
+    from ..types.input_types import FunctionToolResult
+
+    if item.screenshot is None:
+        return FunctionToolResult(call_id=item.call_id, result=text, is_error=item.is_error, cache=item.cache)
+
+    parts = [
+        {"type": "input_text", "text": f"Error: {text}" if item.is_error else text},
+        {"type": "input_image", "image_url": png_data_url(item.screenshot), "detail": "auto"},
+    ]
+    return FunctionToolResult(call_id=item.call_id, result=parts, cache=item.cache)
+
+
+def png_data_url(png: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 class Adapter:
@@ -188,19 +222,97 @@ class Adapter:
             FunctionToolResult(call_id=item.call_id, result=result, is_error=item.is_error, cache=item.cache)
         )
 
+    def portable_computer_form(
+        self,
+        item: ComputerCallOutputItem,
+        tools: Sequence["Tool"],
+        result: "ComputerToolResult | None" = None,
+    ) -> PortableComputerForm:
+        '''How a computer use call another provider's model made is sent to this provider.
+
+            "computer" sends it as this provider's own computer call, rebuilt from the canonical actions, which
+            needs a provider with computer use, a ComputerUseTool in the request (so the model sees the tool it
+            called) and actions it can express. "function" sends it as a call to a function named "computer"
+            with {"actions": [...]}, each action as its canonical JSON (see tessaract.types.computer_actions),
+            and its ComputerToolResult as that function's result.
+
+            result is the ComputerToolResult that answers the call, when the input has it: some results only
+            fit one form, e.g. OpenAI needs a screenshot in every computer call result. The base always picks
+            "function"; OpenAI and Anthropic pick "computer" when they can.
+
+            Coordinates are never scaled: canonical coordinates are in the pixel space of the screenshots your
+            code returns, which stays the same whichever provider the conversation moves to.
+        '''
+        return "function"
+
+    def map_portable_computer_call(self, item: ComputerCallOutputItem, form: PortableComputerForm) -> Any:
+        '''A computer use call another provider's model made, from its canonical fields alone.
+
+            The call id is kept, as for function calls, so the call's ComputerToolResult still answers it.
+            OpenAI's safety checks are left out: your code confirmed them, or not, before it ran the call.
+        '''
+        if form == "computer":
+            raise NotImplementedError(f"{self.provider_name} has no computer call to send this as.")
+
+        arguments = {"actions": [action.model_dump(mode="json") for action in item.actions]}
+        return self.map_portable_function_call(FunctionCallOutputItem(
+            raw=None, call_id=item.call_id, name=PORTABLE_COMPUTER_FUNCTION, arguments=arguments,
+            provider=item.provider,
+        ))
+
+    def map_portable_computer_result(
+        self, item: "ComputerToolResult", call: ComputerCallOutputItem, form: PortableComputerForm,
+    ) -> Any:
+        '''The ComputerToolResult for a computer call sent with map_portable_computer_call, in the same form.
+
+            provider_options and acknowledged_safety_checks were written for the provider whose model made the
+            call, so they're left out.
+        '''
+        item = item.model_copy(update={"provider_options": {}, "acknowledged_safety_checks": []})
+
+        if form == "computer":
+            return self.map_computer_tool_result(item)
+
+        return self.map_tool_result(self.portable_computer_function_result(item))
+
+    def _computer_result_text(self, item: "ComputerToolResult") -> str:
+        return item.output or ("The computer actions failed." if item.is_error else "OK")
+
+    def portable_computer_function_result(self, item: "ComputerToolResult") -> "FunctionToolResult":
+        '''A ComputerToolResult as the result of the "computer" function.
+
+            The result holds item.output, or "OK" ("The computer actions failed." with is_error) when it's
+            empty, and the screenshot as an image. The base can't put an image in a function result, so it
+            replaces the screenshot with SCREENSHOT_PLACEHOLDER; every built-in adapter sends the image.
+        '''
+        from ..types.input_types import FunctionToolResult
+
+        text = self._computer_result_text(item)
+        if item.screenshot is not None:
+            text = f"{text}\n{SCREENSHOT_PLACEHOLDER}"
+        return FunctionToolResult(call_id=item.call_id, result=text, is_error=item.is_error, cache=item.cache)
+
     def map_foreign_item(
-        self, item: AssistantMessage | OutputItem, tools: Sequence["Tool"] = (),
+        self,
+        item: AssistantMessage | OutputItem,
+        tools: Sequence["Tool"] = (),
+        result: "ComputerToolResult | None" = None,
     ) -> Any | None:
         '''An item another provider produced, in a form this provider accepts, or None to leave it out.
 
-            Native payloads (raw) only work on the provider that produced them, so text, function calls and
-            shell calls your code ran (a local ShellTool) are rebuilt from their canonical fields. A shell call
-            becomes this provider's own client shell call when it has one and tools offers a local ShellTool,
-            and otherwise a call to a function named "shell"; see portable_shell_form. Its ShellToolResult is
-            then sent in the same form, by Tessaract.send. Reasoning, server tool calls (including shell calls
-            the provider ran in its container) and provider-only items have no portable form and are left out.
-            Raises HistoryConversionError for a call your code answered with a result that this provider can't
-            take: a computer use call.
+            Native payloads (raw) only work on the provider that produced them, so text, function calls, and
+            the shell and computer use calls your code ran (a local ShellTool, a ComputerUseTool) are rebuilt
+            from their canonical fields. A shell call becomes this provider's own client shell call when it has
+            one and tools offers a local ShellTool, and otherwise a call to a function named "shell"; see
+            portable_shell_form. A computer use call becomes this provider's own computer call when it has one,
+            tools offers a ComputerUseTool and the actions (and result, the ComputerToolResult that answers it)
+            fit, and otherwise a call to a function named "computer"; see portable_computer_form. Their results
+            are then sent in the same form, by Tessaract.send. Reasoning, server tool calls (including shell
+            calls the provider ran in its container) and provider-only items have no portable form and are
+            left out.
+
+            Raises HistoryConversionError for a call your code answered whose result this provider can't
+            take. Every call type Tessaract has today converts, so it's kept for future ones.
         '''
         if isinstance(item, AssistantMessage | TextOutputItem):
             parts = [item] if isinstance(item, TextOutputItem) else item.content
@@ -220,17 +332,17 @@ class Adapter:
             return self.map_portable_text(text) if text else None
 
         if isinstance(item, ComputerCallOutputItem):
-            raise HistoryConversionError(
-                f"This history has a {item.type} from {item.provider}, which can't be sent to "
-                f"{self.provider_name}: there is no portable form for it or its result. Continue the "
-                f"conversation on {item.provider}, or leave the call and its result out of the input."
-            )
+            return self.map_portable_computer_call(item, self.portable_computer_form(item, tools, result))
 
         return None
 
     @staticmethod
     def _offers_local_shell(tools: Sequence["Tool"]) -> bool:
         return any(isinstance(tool, ShellTool) and tool.environment == "local" for tool in tools)
+
+    @staticmethod
+    def _offers_computer_use(tools: Sequence["Tool"]) -> bool:
+        return any(isinstance(tool, ComputerUseTool) for tool in tools)
 
     def map_function_schema(self, tools: list[FunctionToolSchemaProtocol]) -> list:
         raise NotImplementedError("not yet implemented...")

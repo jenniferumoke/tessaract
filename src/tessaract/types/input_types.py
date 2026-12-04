@@ -51,6 +51,11 @@ class ComputerToolResult(InputType):
         is_error: the actions failed; describe what went wrong in output. Anthropic only:
             OpenAI has no error flag, so send the screenshot of the current screen instead.
         acknowledged_safety_checks: the call's safety_checks you confirmed (OpenAI)
+
+        A result for a call another provider's model made is sent in the form its call was converted to (see
+        Tessaract.send): a native computer call result, or a function result holding output (or "OK") and the
+        screenshot as an image. acknowledged_safety_checks and provider_options are left out then, since they
+        were written for the provider that made the call.
     '''
     # screenshot is base64 in JSON, so a saved history round-trips it
     model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
