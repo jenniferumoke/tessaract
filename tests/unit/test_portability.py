@@ -7,7 +7,6 @@ import pytest
 
 from tessaract import (
     FunctionToolResult,
-    HistoryConversionError,
     HistoryConversionWarning,
     Tessaract,
     UserMessage,
@@ -17,7 +16,6 @@ from tessaract import (
 from tessaract.adapters.google.google_adapter import FOREIGN_THOUGHT_SIGNATURE
 from tessaract.types.output_types import (
     AssistantMessage,
-    ComputerCallOutputItem,
     FunctionCallOutputItem,
     ProviderOutputItem,
     ReasoningOutputItem,
@@ -175,13 +173,6 @@ def test_the_warning_can_refuse_the_conversion(multi_client, google_api, openrou
             multi_client.send(model="or/qwen/qwen3-coder-next", input=history)
 
     assert len(openrouter_api.requests) == requests
-
-
-def test_a_call_with_no_portable_form_raises(multi_client):
-    call = ComputerCallOutputItem(call_id="c1", actions=[], provider="openai", raw={"type": "computer_call"})
-
-    with pytest.raises(HistoryConversionError, match="computer_call from openai"):
-        multi_client.send(model="g/gemini-4-neon", input=["hi", call])
 
 
 def test_empty_messages_are_left_out(google_adapter):

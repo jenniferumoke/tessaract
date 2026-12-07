@@ -27,8 +27,11 @@ class UnsupportedToolOptionError(TessaractError, ValueError):
 class HistoryConversionWarning(UserWarning):
     '''History items from another provider were converted before being sent.
 
-        Messages and function calls are sent in a portable form; reasoning, server tool calls and
-        other provider-only items are left out, since no other provider can read them. To refuse the
+        Messages, function calls, and the shell and computer use calls your code ran (a local ShellTool, a
+        ComputerUseTool) are sent in a portable form, and counted by type, e.g. "2 shell_call" or
+        "3 computer_call"; reasoning, server tool calls (including shell calls the
+        provider ran in its container) and other provider-only items are left out, since no other provider
+        can read them. To refuse the
         conversion instead, turn the warning into an error:
 
             warnings.simplefilter("error", tessaract.HistoryConversionWarning)
@@ -38,7 +41,12 @@ class HistoryConversionWarning(UserWarning):
 
 
 class HistoryConversionError(TessaractError, ValueError):
-    '''A history item from another provider has no portable form, e.g. a computer use call.'''
+    '''A call from another provider, answered by your code, has no portable form.
+
+        Every call type Tessaract has today converts: function calls, and the shell and computer use calls
+        your code ran, are rebuilt for the new provider (see Tessaract.send). The error is kept for call
+        types added later that can't be.
+    '''
 
 
 class APIError(TessaractError):
