@@ -10,7 +10,6 @@ import pytest
 from openai.types.responses import ResponseFunctionShellToolCall
 
 from tessaract import (
-    HistoryConversionError,
     HistoryConversionWarning,
     ShellCommandOutput,
     ShellTool,
@@ -21,7 +20,7 @@ from tessaract import (
     load_history,
 )
 from tessaract.adapters.google.google_adapter import FOREIGN_THOUGHT_SIGNATURE
-from tessaract.types.output_types import ComputerCallOutputItem, ShellCallOutputItem
+from tessaract.types.output_types import ShellCallOutputItem
 from tests.fixtures import google as gemini
 from tests.fixtures import openrouter as openrouter_payloads
 
@@ -276,11 +275,3 @@ def test_a_native_shell_result_is_unchanged(multi_client, anthropic_api, fake_op
 
     assert _openai_input(fake_openai)[0]["type"] == "shell_call_output"
 
-
-@pytest.mark.parametrize("target", ["g/gemini-4-neon", "ant/claude-test", "oai/gpt-test", "or/qwen/qwen3-coder-next"])
-def test_computer_use_still_raises(multi_client, target):
-    provider = "anthropic" if target.startswith("oai") else "openai"
-    call = ComputerCallOutputItem(call_id="c1", actions=[], provider=provider, raw={"type": "computer_call"})
-
-    with pytest.raises(HistoryConversionError, match=f"computer_call from {provider}"):
-        multi_client.send(model=target, input=["hi", call])
