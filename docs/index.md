@@ -4,7 +4,7 @@
 
 Tessaract is a Python SDK for building AI agents across providers. It provides common types for requests, responses, tools, reasoning, and streaming, while provider adapters handle each vendor's API.
 
-OpenAI's Responses API and Anthropic's Messages API are supported today. Other provider adapters are planned.
+Supported today: OpenAI's Responses API, Anthropic's Messages API, Google Gemini through the Gen AI SDK (preview), and hundreds of models, open-weight ones included, through OpenRouter (preview). One agent can use several of them: errors are raised as the same `tessaract.APIError` types on every provider, and a conversation can move from one provider to another.
 
 ## Quickstart
 

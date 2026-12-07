@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .output_types import SafetyCheck, ShellCommandOutput
 
@@ -52,6 +52,9 @@ class ComputerToolResult(InputType):
             OpenAI has no error flag, so send the screenshot of the current screen instead.
         acknowledged_safety_checks: the call's safety_checks you confirmed (OpenAI)
     '''
+    # screenshot is base64 in JSON, so a saved history round-trips it
+    model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
+
     type: Literal["computer_tool_result"] = "computer_tool_result"
     call_id: str
     screenshot: bytes | None = None
@@ -93,7 +96,7 @@ class ProviderToolResult(InputType):
         provider is the provider the item was written for. Sending it to another provider raises.
     '''
     type: Literal["provider_tool_result"] = "provider_tool_result"
-    provider: Literal["anthropic", "openai", "openrouter"]
+    provider: Literal["anthropic", "openai", "openrouter", "google"]
     item: dict[str, Any]
 
     def raw(self, adapter: Adapter):

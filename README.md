@@ -4,12 +4,12 @@ A provider-agnostic SDK for building AI agents natively.
 
 Tessaract exists to make it straightforward to build agents that work across multiple providers. It is an unopinionated portal to multi-model intelligence giving you model diversity and full control over how you compose models in your applications. 
 
-Today, Tessaract supports OpenAI's Responses API and Anthropic's Messages API, including streaming, reasoning, and tool calling. More provider adapters are planned.
+Today, Tessaract supports OpenAI's Responses API, Anthropic's Messages API, Google Gemini (preview) and OpenRouter (preview), including streaming, reasoning, and tool calling.
 
 More concretely, Tessaract exposes a **canonical model of the LLM ecosystem**: requests, responses, content, streaming events, tools, usage, errors and reasoning. You write an agent loop once against Tessaract's types, and a provider **adapter** translates to and from each vendor's native API.
 
 
-> **Status:** OpenAI and Anthropic are supported today. The same agent code runs on both; switch providers by changing the model prefix.
+> **Status:** OpenAI and Anthropic are supported today, and Google Gemini and OpenRouter are in preview. The same agent code runs on all of them; switch providers by changing the model prefix, even in the middle of a conversation.
 
 ---
 
@@ -20,6 +20,8 @@ More concretely, Tessaract exposes a **canonical model of the LLM ecosystem**: r
 - [Quickstart](#quickstart)
 - [Build an agent with reasoning and tool calling](#build-an-agent-with-reasoning-and-tool-calling)
 - [Streaming](#streaming)
+- [Errors](#errors)
+- [Saving and switching providers](#saving-and-switching-providers)
 - [Documentation](#documentation)
 - [Project layout](#project-layout)
 - [Status and roadmap](#status-and-roadmap)
@@ -35,21 +37,25 @@ More concretely, Tessaract exposes a **canonical model of the LLM ecosystem**: r
 - **Canonical reasoning.** Control effort and summaries with `ReasoningOptions`; read reasoning back as `ReasoningOutputItem`s.
 - **Typed output.** Responses contain `AssistantMessage`, `ReasoningOutputItem`, `FunctionCallOutputItem` and `ProviderOutputItem` objects. Function-call arguments are already parsed into a `dict`.
 - **Canonical streaming events.** Text, reasoning and tool-argument deltas are normalized into typed events (`text.delta`, `reasoning_summary.delta`, `response.completed`, …).
-- **Lossless multi-turn history.** Every output item keeps its provider-native `raw` payload, so you can append a response's output straight back into the conversation history.
+- **Lossless multi-turn history.** Every output item keeps its provider-native `raw` payload, so you can append a response's output straight back into the conversation history. Save a history to JSON with `dump_history` and resume it with `load_history`.
+- **Portable history.** Every output item records the provider that produced it. Send a history to another provider and its messages and function calls are converted, with a `HistoryConversionWarning` saying what changed.
+- **One error type.** A failed request raises a `tessaract.APIError` subclass (`AuthenticationError`, `RateLimitError`, `APIConnectionError`, …) on every provider, with `retryable` and `retry_after`.
 - **Escape hatches everywhere.** `request_options` passes any native request parameter through, `FunctionTool.provider_options` adds native tool fields, and `raw_response` / `raw_event` expose the original SDK objects.
 
 ---
 
 ## Installation
 
-Tessaract requires **Python 3.11+**. Install the extra for each provider you use: `openai`, `anthropic`, or both.
+Tessaract requires **Python 3.11+**. Install the extra for each provider you use: `openai`, `anthropic`, `google` or `openrouter`.
 
 With pip:
 
 ```bash
 python -m pip install "tessaract[openai]"             # OpenAI
 python -m pip install "tessaract[anthropic]"          # Anthropic
-python -m pip install "tessaract[openai,anthropic]"   # both
+python -m pip install "tessaract[google]"             # Google Gemini (preview)
+python -m pip install "tessaract[openrouter]"         # OpenRouter (preview)
+python -m pip install "tessaract[openai,anthropic]"   # several
 ```
 
 With uv:
@@ -67,6 +73,8 @@ Set the API key for each provider you use:
 ```bash
 export OPENAI_API_KEY="your-openai-key"
 export ANTHROPIC_API_KEY="your-anthropic-key"
+export GOOGLE_API_KEY="your-gemini-key"          # or GEMINI_API_KEY
+export OPENROUTER_API_KEY="your-openrouter-key"
 ```
 
 Then send your first request:
@@ -83,7 +91,7 @@ response = client.send(model="ant/claude-opus-5-5", input="Say hello in five wor
 print(response.output_text)
 ```
 
-`OpenAIProvider` reads `OPENAI_API_KEY` and `AnthropicProvider` reads `ANTHROPIC_API_KEY` from the environment. Register only the providers you need. The `oai` and `ant` prefixes are your choice; Tessaract sends the model name after `/` to the provider registered under that prefix. For multi-turn conversations, try the [simple chat loop](https://tessaractai.com/getting-started/#a-simple-chat-loop).
+Each provider reads its key from the environment. Register only the providers you need; `GoogleProvider()` and `OpenRouterProvider()` are registered the same way, e.g. `"g/gemini-4-neon"` or `"or/qwen/qwen3-coder-next"`. The prefixes are your choice; Tessaract sends the model name after `/` to the provider registered under that prefix. For multi-turn conversations, try the [simple chat loop](https://tessaractai.com/getting-started/#a-simple-chat-loop).
 
 ---
 
@@ -179,7 +187,7 @@ history: list = []
 print(run_agent(history, "What's the weather in Paris, and what time is it?"))
 ```
 
-To run the same agent on Anthropic, register `AnthropicProvider` and change `model` to `"ant/claude-opus-5-5"`. Nothing else in the loop changes. Anthropic requires `max_tokens`; Tessaract sends 16,000 when you don't set it, but passing `max_tokens=` explicitly is recommended.
+To run the same agent on another provider, register it and change `model`, e.g. to `"ant/claude-opus-5-5"`, `"g/gemini-4-neon"` or `"or/qwen/qwen3-coder-next"`. Nothing else in the loop changes. Anthropic requires `max_tokens`; Tessaract sends 16,000 when you don't set it, but passing `max_tokens=` explicitly is recommended.
 
 The step-by-step walkthrough is in the [building an agent guide](https://tessaractai.com/building-an-agent/), with runnable versions in [`examples/`](https://github.com/jenniferumoke/tessaract/tree/main/examples).
 
@@ -232,6 +240,54 @@ See the [streaming guide](https://tessaractai.com/streaming/) for the full event
 
 ---
 
+## Errors
+
+A failed request raises the same errors on every provider, so an agent that uses several providers catches them once:
+
+```python
+from tessaract import APIError, AuthenticationError, RateLimitError
+
+try:
+    response = client.send(model="g/gemini-4-neon", input=history)
+except AuthenticationError:
+    raise SystemExit("Check your API key.")
+except RateLimitError as error:
+    print(f"Rate limited; retry in {error.retry_after or 10}s.")
+except APIError as error:
+    print(error.provider, error.status_code, error.code, error.message, error.retryable)
+```
+
+The provider SDK's exception is in `error.raw`. See [Errors](https://tessaractai.com/api-reference/#errors).
+
+---
+
+## Saving and switching providers
+
+Save a conversation and resume it later, even between a function call and its result:
+
+```python
+import json
+from tessaract import dump_history, load_history
+
+with open("chat.json", "w") as f:
+    json.dump(dump_history(history), f)
+
+with open("chat.json") as f:
+    history = load_history(json.load(f))
+```
+
+A history can also move to another provider. Start on Gemini and continue with an open model on OpenRouter:
+
+```python
+history.extend(client.send(model="g/gemini-4-neon", input=history, tools=tools).output)
+response = client.send(model="or/qwen/qwen3-coder-next", input=history, tools=tools)
+# HistoryConversionWarning: The input has items from google; they were converted for openrouter. ...
+```
+
+Messages and function calls are converted to the new provider's format. Reasoning and server tool items stay behind, since only the provider that produced them can read them. To refuse the conversion instead, use `warnings.simplefilter("error", tessaract.HistoryConversionWarning)`. See [History from another provider](https://tessaractai.com/api-reference/#history-from-another-provider).
+
+---
+
 ## Documentation
 
 The documentation site is [tessaractai.com](https://tessaractai.com/).
@@ -259,12 +315,18 @@ src/tessaract/
 ├── providers/
 │   ├── provider.py              # Provider base dataclass
 │   ├── openai_provider.py       # OpenAIProvider (wraps openai.OpenAI)
-│   └── anthropic_provider.py    # AnthropicProvider (wraps anthropic.Anthropic)
+│   ├── anthropic_provider.py    # AnthropicProvider (wraps anthropic.Anthropic)
+│   ├── google_provider.py       # GoogleProvider (wraps google.genai.Client)
+│   └── openrouter_provider.py   # OpenRouterProvider (wraps openrouter.OpenRouter)
 ├── adapters/
-│   ├── adapter.py               # Adapter base class + protocols
+│   ├── adapter.py               # Adapter base class + protocols, error and history conversion hooks
 │   ├── openai/openai_adapter.py # Canonical <-> OpenAI Responses API translation
-│   └── anthropic/anthropic_adapter.py # Canonical <-> Anthropic Messages API translation
-├── tools/function.py            # FunctionTool, InputSchema, Property
+│   ├── anthropic/anthropic_adapter.py # Canonical <-> Anthropic Messages API translation
+│   ├── google/google_adapter.py # Canonical <-> Gemini generateContent translation
+│   └── openrouter/openrouter_adapter.py # Canonical <-> OpenRouter Responses API translation
+├── errors.py                    # TessaractError, APIError and its subclasses, HistoryConversionWarning
+├── history.py                   # dump_history, load_history
+├── tools/                       # FunctionTool, WebSearchTool, ComputerUseTool, ShellTool, ProviderTool
 └── types/
     ├── input_types.py           # UserMessage, FunctionToolResult
     ├── output_types.py          # AssistantMessage, ReasoningOutputItem, FunctionCallOutputItem, ...
@@ -300,9 +362,27 @@ src/tessaract/
 - System prompts via `instructions=` or `SystemPrompt`, and prompt caching via `CacheOptions`, `cache=True` breakpoints or `cache_control` pass-through
 - Token usage on `Response`, normalized so `input_tokens` includes cached tokens
 
+**Working today (Google Gemini, preview):**
+
+- Synchronous and streaming requests via `generateContent`, on the Gemini Developer API and Gemini Enterprise
+- Function tools with parallel calls; thought signatures replayed automatically
+- Web search via Grounding with Google Search, and code execution via `ProviderTool`
+- Thinking level or budget, and thought summaries
+
+**Working today (OpenRouter, preview):**
+
+- Synchronous and streaming requests via OpenRouter's Responses API, for any model OpenRouter serves
+- Function tools, web search and a hosted shell
+- Reasoning options, and the request `cost`
+
+**Working today (every provider):**
+
+- Canonical errors: `tessaract.APIError` and its subclasses
+- Saving and loading a history (`dump_history`, `load_history`)
+- Sending a history to another provider, with a `HistoryConversionWarning`
+
 **Planned:**
 
-- Google GenAI provider and adapter
 - Finish details on `Response`
 - TestProvider for CI and testing without making live API calls
 - built-in utils: agent loop helper, tool schema autowriter

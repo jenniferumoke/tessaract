@@ -1,17 +1,27 @@
+import warnings
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, overload
 
-from .adapters import AnthropicAdapter, OpenAIAdapter, OpenRouterAdapter
-from .providers import AnthropicProvider, OpenAIProvider, OpenRouterProvider
+from .adapters.adapter import Adapter
+from .errors import HistoryConversionWarning
+from .adapters import AnthropicAdapter, GoogleAdapter, OpenAIAdapter, OpenRouterAdapter
+from .providers import AnthropicProvider, GoogleProvider, OpenAIProvider, OpenRouterProvider
 from .tools import Tool
 from .types.input_types import InputType, UserMessage
-from .types.output_types import AssistantMessage, OutputItem
+from .types.output_types import AssistantMessage, FunctionCallOutputItem, OutputItem, TextOutputItem
 from .types.request import CacheOptions, ReasoningOptions, Request
 from .types.response import Response
-from .types.streaming.event_types import StreamEventUnion
+from .types.streaming.event_types import (
+    OutputItemCompletedEvent,
+    ResponseCompletedEvent,
+    ResponseFailedEvent,
+    StreamEventUnion,
+)
 
 if TYPE_CHECKING:
     from .adapters.anthropic.anthropic_adapter import AnthropicAdapter
+    from .adapters.google.google_adapter import GoogleAdapter
     from .adapters.openai.openai_adapter import OpenAIAdapter
     from .adapters.openrouter.openrouter_adapter import OpenRouterAdapter
 
@@ -19,9 +29,9 @@ InputItem: TypeAlias = str | InputType | AssistantMessage | OutputItem
 Input: TypeAlias = str | Sequence[InputItem]
 
 class Tessaract:
-    def __init__(self, providers: dict[str, OpenAIProvider | AnthropicProvider | OpenRouterProvider]):
+    def __init__(self, providers: dict[str, OpenAIProvider | AnthropicProvider | OpenRouterProvider | GoogleProvider]):
         self.providers = providers
-        self.adapters: dict[str, OpenAIAdapter | AnthropicAdapter | OpenRouterAdapter] = {}
+        self.adapters: dict[str, OpenAIAdapter | AnthropicAdapter | OpenRouterAdapter | GoogleAdapter] = {}
         self.register_adapter()
 
     def register_adapter(self):
@@ -32,6 +42,8 @@ class Tessaract:
                 adapter = AnthropicAdapter(provider)
             elif isinstance(provider, OpenRouterProvider):
                 adapter = OpenRouterAdapter(provider)
+            elif isinstance(provider, GoogleProvider):
+                adapter = GoogleAdapter(provider)
             else:
                 raise NotImplementedError("not yet implemented")
             self.adapters[prefix] = adapter
@@ -61,7 +73,10 @@ class Tessaract:
     ) -> Request:
 
         all_items = []
-        
+        adapter = self.adapters[provider]
+        # history items another provider produced: what each became, for the warning
+        converted: Counter[tuple[str, str]] = Counter()
+
         if isinstance(input, str):
             converted_item = UserMessage(content=input)
             all_items.append(converted_item.raw(self.adapters[provider]))
@@ -74,6 +89,12 @@ class Tessaract:
                     
                 elif isinstance(message, InputType):
                     all_items.append(message.raw(self.adapters[provider]))
+
+                elif isinstance(message, AssistantMessage | OutputItem) and self._is_foreign(adapter, message):
+                    native = adapter.map_foreign_item(message)
+                    converted[(getattr(message, "provider", ""), self._conversion_label(message, native))] += 1
+                    if native is not None:
+                        all_items.append(native)
 
                 elif isinstance(message, AssistantMessage):  # noqa: SIM114
                     all_items.append(self.adapters[provider].map_assistant_message(message))
@@ -89,6 +110,9 @@ class Tessaract:
                 else:
                     raise TypeError(f"Unsupported input type: {type(message).__name__}")
 
+        if converted:
+            self._warn_converted(adapter, converted)
+
         return Request(
             model=model,
             input=all_items,
@@ -100,6 +124,51 @@ class Tessaract:
             instructions=instructions,
             cache=cache
         )
+
+    @staticmethod
+    def _is_foreign(adapter: Adapter, item: AssistantMessage | OutputItem) -> bool:
+        provider = getattr(item, "provider", None)
+        return provider is not None and provider != adapter.provider_name
+
+    @staticmethod
+    def _conversion_label(item: AssistantMessage | OutputItem, native: Any) -> str:
+        if native is None:
+            return f"dropped {getattr(item, 'type', type(item).__name__)}"
+        if isinstance(item, FunctionCallOutputItem):
+            return "function_call"
+        return "message"
+
+    @staticmethod
+    def _warn_converted(adapter: Adapter, converted: Counter[tuple[str, str]]) -> None:
+        sources = sorted({source for source, _ in converted})
+        kept = [f"{count} {label}" for (_, label), count in sorted(converted.items()) if not label.startswith("dropped")]
+        dropped = [
+            f"{count} {label.removeprefix('dropped ')}"
+            for (_, label), count in sorted(converted.items())
+            if label.startswith("dropped")
+        ]
+        message = (
+            f"The input has items from {' and '.join(sources)}; they were converted for {adapter.provider_name}."
+        )
+        if kept:
+            message += f" Sent in a portable form: {', '.join(kept)}."
+        if dropped:
+            message += f" Left out, since only the provider that produced them can read them: {', '.join(dropped)}."
+        message += " See tessaract.HistoryConversionWarning."
+        # stacklevel points at the caller of send
+        warnings.warn(message, HistoryConversionWarning, stacklevel=4)
+
+    @staticmethod
+    def _stamp(items: Sequence[Any], provider_name: str) -> None:
+        '''Records which provider produced each output item, so a history can be sent to another provider.'''
+        for item in items:
+            if isinstance(item, AssistantMessage | OutputItem) and getattr(item, "provider", "") is None:
+                setattr(item, "provider", provider_name)
+            if isinstance(item, AssistantMessage):
+                content = item.content if isinstance(item.content, list) else [item.content]
+                for part in content:
+                    if isinstance(part, TextOutputItem) and part.provider is None:
+                        part.provider = provider_name  # type: ignore[assignment]
 
     @overload
     def send(
@@ -174,6 +243,20 @@ class Tessaract:
                     instructions parameter, and to Anthropic as the first block of system.
                 cache: canonical prompt caching options. Sent to Anthropic as top-level cache_control
                     (automatic caching), and to OpenAI as prompt_cache_key.
+
+            History from another provider:
+                Every output item records the provider that produced it (item.provider). When the input holds
+                items from a different provider, messages and function calls are sent in a portable form, and
+                reasoning, server tool calls and other provider-only items are left out. A
+                HistoryConversionWarning says what was converted.
+
+            Raises:
+                tessaract.HistoryConversionError: the input has an item from another provider with no portable
+                    form, such as a computer use call.
+                tessaract.APIError: the provider request failed, on any provider. Subclasses name the cause,
+                    e.g. AuthenticationError, RateLimitError or APIConnectionError; the provider SDK's
+                    exception is in .raw. A stream raises it while you iterate; an error the provider
+                    reports inside a stream that has started arrives as a response.failed event instead.
         '''
 
         provider, model = self._normalize_model_name(model=model)
@@ -201,6 +284,34 @@ class Tessaract:
         adapter = self.adapters[provider]
 
         if stream:
-            return adapter.generate_stream(request=_tessaract_request)
+            return self._canonical_errors(adapter, adapter.generate_stream(request=_tessaract_request))
 
-        return adapter.generate_sync(request=_tessaract_request)
+        try:
+            response = adapter.generate_sync(request=_tessaract_request)
+        except Exception as exc:
+            error = adapter.map_error(exc)
+            if error is None:
+                raise
+            raise error from exc
+
+        self._stamp(getattr(response, "output", None) or [], adapter.provider_name)
+        return response
+
+    @staticmethod
+    def _canonical_errors(adapter: Adapter, events: Iterator[StreamEventUnion]) -> Iterator[StreamEventUnion]:
+        '''Passes a stream's events through, raising a provider SDK's exception as a tessaract APIError.
+
+            Output items are stamped with the provider as they arrive.
+        '''
+        try:
+            for event in events:
+                if isinstance(event, OutputItemCompletedEvent):
+                    Tessaract._stamp([event.item], adapter.provider_name)
+                elif isinstance(event, ResponseCompletedEvent | ResponseFailedEvent) and event.response is not None:
+                    Tessaract._stamp(event.response.output, adapter.provider_name)
+                yield event
+        except Exception as exc:
+            error = adapter.map_error(exc)
+            if error is None:
+                raise
+            raise error from exc

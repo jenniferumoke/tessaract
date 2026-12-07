@@ -50,7 +50,7 @@ def test_unsupported_input_type_raises_type_error(client):
 def test_send_with_stream_true_generates_stream(client, monkeypatch):
     adapter = client.adapters["oai"]
     monkeypatch.setattr(adapter, "generate_stream", lambda request: ["streamed", request.stream])
-    assert client.send(model="oai/gpt-latest", input="hi", stream=True) == ["streamed", True]
+    assert list(client.send(model="oai/gpt-latest", input="hi", stream=True)) == ["streamed", True]
 
 def test_send_with_stream_false_generates_sync(client, monkeypatch):
     adapter = client.adapters["oai"]
@@ -97,4 +97,4 @@ def test_openai_output_items_replay_their_raw_form(openai_adapter):
 def test_anthropic_stream_true_streams(anthropic_client, monkeypatch):
     adapter = anthropic_client.adapters["ant"]
     monkeypatch.setattr(adapter, "generate_stream", lambda request: ["streamed", request.stream])
-    assert anthropic_client.send(model="ant/claude-test", input="hi", stream=True) == ["streamed", True]
+    assert list(anthropic_client.send(model="ant/claude-test", input="hi", stream=True)) == ["streamed", True]

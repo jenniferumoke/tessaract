@@ -8,7 +8,7 @@ for event in client.send(model="oai/gpt-5.6-luna", input="Tell me a story.", str
         print(event.delta, end="", flush=True)
 ```
 
-Every event has a `type` string that you can branch on, and a `raw_event` field that holds the untouched provider SDK event. The same events are emitted for OpenAI, Anthropic and OpenRouter.
+Every event has a `type` string that you can branch on, and a `raw_event` field that holds the untouched provider SDK event. The same events are emitted for OpenAI, Anthropic, OpenRouter and Google.
 
 ## Event reference
 
@@ -27,7 +27,7 @@ Every event has a `type` string that you can branch on, and a `raw_event` field 
 | `response.failed` | `ResponseFailedEvent` | The response failed, or the provider sent an error event | `message`, `error` (`ResponseError` with `message` and `code`), `response` (when available) |
 | `custom_provider_event` | `CustomProviderEvent` | Any provider event without a canonical equivalent, e.g. `response.in_progress` or `response.output_text.done` | `provider_type` (the native event name), `raw_event` |
 
-> A stream ends with either `response.completed` or `response.failed`. Transport and HTTP errors before the stream starts are still raised as SDK exceptions, so wrap the loop in `try`/`except openai.APIError` (or `anthropic.APIError`, or `openrouter.errors.OpenRouterError`) if you need to handle them.
+> A stream ends with either `response.completed` or `response.failed`. A request that fails outright, such as a bad API key, a rate limit or a dropped connection, raises a [`tessaract.APIError`](api-reference.md#errors) while you iterate, on every provider. Wrap the loop in `try`/`except tessaract.APIError` to handle it.
 
 ### How Anthropic events map
 
@@ -117,6 +117,16 @@ OpenRouter's events follow the OpenAI ones, with these differences:
 
 - `reasoning.started` fires once per reasoning item, when the item is added, because models that return only reasoning text have no summary parts. `response.reasoning_summary_part.added` is a `CustomProviderEvent`.
 - A terminal event the OpenRouter SDK can't validate becomes `response.failed`, without a `response`. Any other event it can't validate is a `CustomProviderEvent`, with the native event name in `provider_type` and the payload in `raw_event.raw`.
+
+## Google differences
+
+Gemini streams chunks of parts, without start or stop events, so Tessaract builds the events from them:
+
+- `response_started` comes with the first chunk, and `response.completed` after the last, with the parts joined and the usage of the last chunk.
+- A function call arrives whole, so `tool_call.started` is followed by one `tool_arguments.delta` with all the arguments as JSON.
+- Thought summaries are `reasoning.started` and `reasoning_summary.delta` events.
+- An item's `output_item.done` comes when the next part starts a different item, or at the end of the stream. A Google Search call's comes with its result.
+- An error after the stream started becomes `response.failed`; errors before it are raised as a `tessaract.APIError`.
 
 ## Notes
 

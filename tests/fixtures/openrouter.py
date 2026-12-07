@@ -3,6 +3,8 @@
     Reasoning differs by the model OpenRouter routes to: OpenAI models return encrypted_content,
     Anthropic models return the thinking text with a signature, and many open models return plain
     reasoning text only. The payloads below cover each.
+    Reasoning items used to carry a "format" field (e.g. "anthropic-claude-v1"); the API no longer returns
+    it, and the OpenRouter SDK dropped it in 1.3.244, so the payloads leave it out.
 '''
 
 from typing import Any
@@ -21,7 +23,6 @@ OPENAI_REASONING = {
     "id": "rs_openai",
     "summary": [{"type": "summary_text", "text": "Need the weather tool."}],
     "encrypted_content": "gAAAAB-encrypted",
-    "format": "openai-responses-v1",
 }
 
 ANTHROPIC_REASONING = {
@@ -30,7 +31,6 @@ ANTHROPIC_REASONING = {
     "summary": [],
     "content": [{"type": "reasoning_text", "text": "The user wants the weather in Paris."}],
     "signature": "EqQBCkYIBxgCKkA-signature",
-    "format": "anthropic-claude-v1",
 }
 
 OPEN_MODEL_REASONING = {
@@ -38,7 +38,6 @@ OPEN_MODEL_REASONING = {
     "id": "rs_open",
     "summary": [],
     "content": [{"type": "reasoning_text", "text": "I should call get_weather."}],
-    "format": "unknown",
 }
 
 
