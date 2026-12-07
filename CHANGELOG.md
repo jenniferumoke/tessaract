@@ -53,6 +53,7 @@ Stream events changed the same way:
 
 ### Fixed
 
+- Non-streamed OpenRouter requests that took more than 5 seconds timed out and were retried from scratch, so a response that needed reasoning or a server tool took minutes or never arrived. The OpenRouter SDK uses httpx's 5-second default; `OpenRouterProvider` now sends a 10-minute timeout, like the OpenAI and Anthropic SDKs, when you don't set one.
 - `import tessaract` failed with `ModuleNotFoundError: No module named 'openai'` when the `openai` extra wasn't installed, so `tessaract[anthropic]` on its own didn't work.
 - OpenAI streaming: a response cut short, e.g. by `max_tokens`, ended with a `custom_provider_event` (`response.incomplete`) and no terminal event. It now ends with `response.completed`, whose `response` has `status` and `incomplete_reason` set, like a non-streaming call. Code that looked for that `custom_provider_event` must check the response instead.
 - OpenAI: native tools in `request_options={"tools": [...]}` were overwritten by an empty `tools` list when `tools=` wasn't set.
