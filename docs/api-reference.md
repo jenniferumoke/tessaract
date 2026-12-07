@@ -61,7 +61,7 @@ send(
 
 - `ValueError` if `model` isn't `"<prefix>/<model-name>"`, or if the prefix isn't registered
 - `TypeError` if an item in `input` has an unsupported type
-- `HistoryConversionError` if `input` has an item from another provider with no portable form, such as a computer use call
+- `HistoryConversionError` if `input` has a call from another provider, answered by your code, with no portable form. Every call type Tessaract has today converts, so this is kept for future ones
 - `ValueError` if a canonical value can't be used by the provider, such as `mode="pro"` on Anthropic
 - a [`tessaract.APIError`](#errors) subclass when the provider request fails, such as `AuthenticationError` or `RateLimitError`, on every provider
 
@@ -374,7 +374,7 @@ except APIError as error:
 | --- | --- |
 | `TessaractError` | Base class of every Tessaract error |
 | `UnsupportedToolOptionError` | A tool option the provider has no equivalent for (also a `ValueError`); raised before any request |
-| `HistoryConversionError` | The input has an item from another provider with no portable form, such as a computer use call (also a `ValueError`); raised before any request. See [History from another provider](#history-from-another-provider) |
+| `HistoryConversionError` | The input has a call from another provider with no portable form (also a `ValueError`); raised before any request. No call type Tessaract has today raises it. See [History from another provider](#history-from-another-provider) |
 | `APIError` | Any failed provider request |
 | `APIConnectionError` | No response: the connection failed or dropped |
 | `APITimeoutError` | The request timed out (an `APIConnectionError`) |
@@ -424,16 +424,17 @@ You can send a history to a different provider than the one that produced it, fo
 | `FunctionCallOutputItem` | A native function call built from `call_id`, `name` and `arguments`. On Gemini it gets the placeholder thought signature Google documents for calls Gemini didn't make |
 | `ReasoningOutputItem` | Left out. Reasoning is encrypted or signed for the provider that produced it |
 | `WebSearchCallOutputItem`, a `ShellCallOutputItem` with `executed_by="provider"`, any other `ProviderOutputItem` | Left out. The provider ran these itself, and no other provider can read them. Messages that used their results are still sent |
-| `ComputerCallOutputItem`, a `ShellCallOutputItem` with `executed_by="client"` | Raises `HistoryConversionError`, since the call and the result you sent for it have no portable form |
+| `ShellCallOutputItem` with `executed_by="client"` (a local `ShellTool`) | A shell call with the same `call_id`, and the `ShellToolResult` that answers it later in the input in the same form. When the target has a client shell and `tools` has a local `ShellTool`, it's that provider's own call: an OpenAI `shell_call`, or an Anthropic `bash` `tool_use` (several OpenAI commands go on separate lines of one command). Otherwise, and always on Gemini and OpenRouter, which have no client shell, it's a call to a function named `shell` with `{"commands": [...]}` (`{"restart": true}` for an Anthropic restart, which OpenAI's `shell_call` can't express), and its result is that function's result: one `{"stdout", "stderr", "exit_code"}` object per command (`"timed_out": true` instead of an exit code for a command that timed out). An Anthropic result with `is_error` becomes a failed command on OpenAI, which has no error flag |
+| `ComputerCallOutputItem` | A computer call with the same `call_id`, and the `ComputerToolResult` that answers it later in the input in the same form; see [Computer use calls](#computer-use-calls) |
 
-Your own input items (`UserMessage`, `SystemPrompt`, `FunctionToolResult`) are canonical and need no conversion. Items whose `provider` is `None`, and items from the provider the request goes to, are replayed natively, so a mixed history keeps everything it can: switch back to the first provider and its own reasoning and signatures are sent again.
+Your own input items (`UserMessage`, `SystemPrompt`, `FunctionToolResult`) are canonical and need no conversion, apart from a `ShellToolResult` or `ComputerToolResult` that answers a converted call, as above. Items whose `provider` is `None`, and items from the provider the request goes to, are replayed natively, so a mixed history keeps everything it can: switch back to the first provider and its own reasoning and signatures are sent again.
 
 Whenever it converts something, `send` issues a `tessaract.HistoryConversionWarning` (a `UserWarning`) that names the providers and counts what was converted and what was left out:
 
 ```text
 HistoryConversionWarning: The input has items from google; they were converted for openrouter. Sent in a
-portable form: 2 function_call, 1 message. Left out, since only the provider that produced them can read
-them: 3 reasoning. See tessaract.HistoryConversionWarning.
+portable form: 2 computer_call, 2 function_call, 1 message, 1 shell_call. Left out, since only the provider
+that produced them can read them: 3 reasoning. See tessaract.HistoryConversionWarning.
 ```
 
 Python shows a warning once per call site by default. Use the `warnings` module to change that:
@@ -447,6 +448,27 @@ warnings.simplefilter("ignore", tessaract.HistoryConversionWarning)  # convert s
 ```
 
 As an error, the warning is raised before any request is sent. The model on the new provider doesn't see the earlier reasoning, and the converted turns aren't in the provider's prompt cache, so the first request after a switch can cost more.
+
+### Computer use calls
+
+A computer use agent can switch providers mid-conversation. Each `ComputerCallOutputItem` from another provider keeps its `call_id`, and the `ComputerToolResult` that answers it is sent in the same form as the call. Each call is converted on its own, so calls in one turn can end up in different forms.
+
+| Target | With a `ComputerUseTool` in `tools`, when every action fits | Otherwise |
+| --- | --- | --- |
+| OpenAI | A `computer_call` with the actions batched, `pending_safety_checks: []` and an item `id` of `cu_<call_id>`, answered by a `computer_call_output`. Only when the result is a screenshot alone: a result without one, with `is_error`, or with `output` text uses the function form | Function form |
+| Anthropic | One computer toolset `tool_use` block per action. A single action keeps the `call_id`; a batch of OpenAI actions is split into blocks with ids `<call_id>_0`, `<call_id>_1`, …, every block but the last is answered `"OK"`, and the last gets the result's screenshot, `output` and `is_error`. A batch with a `screenshot` action before its last action uses the function form, since that action's result needs an image | Function form |
+| Gemini, OpenRouter | — (no canonical computer use) | Function form |
+
+In the function form, the call is a call to a function named `computer` with `{"actions": [...]}`, each action as its canonical JSON (for example `{"type": "click", "x": 10, "y": 20, "button": "left", "clicks": 1, "modifiers": []}`). Its result holds the result's `output`, or `"OK"` (`"The computer actions failed."` with `is_error`) when it's empty, and the screenshot as an image: an `input_image` part on OpenAI and OpenRouter, an `image` block on Anthropic, and inline data in the `function_response` parts on Gemini. On OpenAI and OpenRouter, which have no error flag on function results, an error with a screenshot is said in the text (`"Error: ..."`).
+
+Actions with no native equivalent send the whole call in the function form. OpenAI has no `hold_key`, `zoom`, `cursor_position`, `mouse_down` or `mouse_up`, no triple click, and needs coordinates for clicks and scrolls. Anthropic's toolset has no `back` or `forward` click and no drag through more than two points. Some actions are adjusted to fit:
+
+- **Scrolls** are converted between Anthropic's wheel clicks and OpenAI's pixels at 100 pixels a click (at least one click). An OpenAI scroll on both axes becomes two Anthropic scrolls.
+- **Key presses** repeated `n` times become `n` OpenAI `keypress` actions. Key names are sent as the source provider wrote them (`"Return"` or `"ENTER"`).
+- **Waits** from OpenAI have no length; on Anthropic they last 2 seconds.
+- **Coordinates** aren't scaled. They're in the pixel space of the screenshots your code returns, which doesn't change when the conversation moves, so keep the same screen size on both providers.
+- **Safety checks** OpenAI asked for are left out, along with the result's `acknowledged_safety_checks` and `provider_options`, which were written for the first provider. Your code confirmed the checks, or not, before it ran the call.
+- `provider_action` actions (`ProviderComputerAction`) have no native equivalent on another provider and use the function form.
 
 ---
 

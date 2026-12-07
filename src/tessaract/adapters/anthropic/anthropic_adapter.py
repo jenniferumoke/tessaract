@@ -2,7 +2,7 @@ import base64
 import json
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from ..adapter import (
     Adapter,
@@ -12,7 +12,10 @@ from ..adapter import (
     CacheParamsProtocol,
     ReasoningParamsProtocol,
     UserMessageProtocol,
-    SystemPromptProtocol
+    SystemPromptProtocol,
+    PIXELS_PER_SCROLL_CLICK,
+    PortableComputerForm,
+    PortableShellForm,
 )
 
 from ...errors import APIConnectionError, APIError, APITimeoutError, UnsupportedToolOptionError, retry_after_seconds
@@ -25,7 +28,7 @@ from ...tools.function import InputSchema, Property
 from ...tools.shell import ContainerEnvironment, ShellTool
 from ...tools.web_search import WebSearchTool
 from ...types import computer_actions as actions
-from ...types.input_types import ComputerToolResult, ProviderToolResult, ShellToolResult
+from ...types.input_types import ComputerToolResult, FunctionToolResult, ProviderToolResult, ShellToolResult
 from ...types.output_types import (
     Annotation,
     AssistantMessage,
@@ -64,6 +67,9 @@ from ...types.streaming.event_types import (
     TextDeltaEvent,
     ToolCallStartedEvent,
 )
+
+if TYPE_CHECKING:
+    from ...tools import Tool
 
 # Anthropic requires max_tokens on every request. This is sent when the caller doesn't set one.
 # It stays below the SDK's limit for non-streaming requests (about 21k tokens without a custom timeout).
@@ -106,6 +112,14 @@ _CLICK_MEMBERS: dict[str, tuple[actions.MouseButton, int]] = {
 }
 
 _SCROLL_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+
+# canonical actions back to toolset members, for computer calls another provider's model made
+_NATIVE_CLICK_MEMBERS = {click: member for member, click in _CLICK_MEMBERS.items()}
+_NATIVE_SCROLL_DIRECTIONS = {step: direction for direction, step in _SCROLL_DIRECTIONS.items()}
+# OpenAI's wait has no length; a wait converted from it lasts this many seconds
+DEFAULT_WAIT_SECONDS = 2.0
+# the members whose result must hold a screenshot
+_IMAGE_MEMBERS = {"screenshot", "zoom"}
 
 # ServerToolUsage fields, by the tool name used in Usage.server_tool_requests
 _SERVER_TOOL_USAGE_FIELDS = {"web_search": "web_search_requests", "web_fetch": "web_fetch_requests"}
@@ -177,6 +191,163 @@ class AnthropicAdapter(Adapter):
         return {
             "role": "assistant",
             "content": [{"type": "tool_use", "id": item.call_id, "name": item.name, "input": item.arguments}],
+        }
+
+    def portable_shell_form(self, item: ShellCallOutputItem, tools: Sequence["Tool"]) -> PortableShellForm:
+        '''A native bash tool_use block when the request offers a local ShellTool, else a "shell" function call.'''
+        return "shell" if self._offers_local_shell(tools) else "function"
+
+    def map_portable_shell_call(self, item: ShellCallOutputItem, form: PortableShellForm) -> dict[str, Any]:
+        '''As the base, or a tool_use block for the bash tool. Bash takes one command, so several commands
+            (OpenAI) are sent on separate lines and run one after another, as OpenAI runs them.
+        '''
+        if form != "shell":
+            return super().map_portable_shell_call(item, form)
+
+        tool_input: dict[str, Any] = {"restart": True} if item.restart else {"command": "\n".join(item.commands)}
+        return {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": item.call_id, "name": "bash", "input": tool_input}],
+        }
+
+    def _native_computer_members(self, action: actions.ComputerAction) -> list[tuple[str, dict[str, Any]]] | None:
+        '''A canonical action as toolset members and their input, or None when the toolset has no equivalent.
+
+            The toolset has no back or forward click, no double or triple click with another button, no drag
+            through more than two points and no mouse_down or mouse_up with a button other than left. A scroll
+            in pixels (OpenAI) is converted to wheel clicks, and a scroll on both axes becomes two scrolls.
+        '''
+        modifiers = getattr(action, "modifiers", None)
+        text: dict[str, Any] = {"text": "+".join(modifiers)} if modifiers else {}
+
+        def at(x: int | None, y: int | None) -> dict[str, Any]:
+            return {"coordinate": [x, y]} if x is not None and y is not None else {}
+
+        match action:
+            case actions.Click() if (action.button, action.clicks) in _NATIVE_CLICK_MEMBERS:
+                return [(_NATIVE_CLICK_MEMBERS[(action.button, action.clicks)], {**at(action.x, action.y), **text})]
+            case actions.Drag() if len(action.path) == 2:
+                start, end = action.path
+                return [("left_click_drag", {
+                    "start_coordinate": [start.x, start.y], "coordinate": [end.x, end.y], **text,
+                })]
+            case actions.MoveMouse() if not action.modifiers:
+                return [("mouse_move", at(action.x, action.y))]
+            case actions.MouseDown(button="left"):
+                return [("left_mouse_down", {})]
+            case actions.MouseUp(button="left"):
+                return [("left_mouse_up", {})]
+            case actions.Scroll():
+                members = []
+                for step, amount in (((1 if action.dx > 0 else -1, 0), action.dx), ((0, 1 if action.dy > 0 else -1), action.dy)):
+                    if amount == 0:
+                        continue
+                    clicks = abs(amount) if action.unit == "clicks" else max(1, round(abs(amount) / PIXELS_PER_SCROLL_CLICK))
+                    members.append(("scroll", {
+                        **at(action.x, action.y),
+                        "scroll_direction": _NATIVE_SCROLL_DIRECTIONS[step],
+                        "scroll_amount": clicks,
+                        **text,
+                    }))
+                return members or None
+            case actions.TypeText():
+                return [("type", {"text": action.text})]
+            case actions.KeyPress() if action.keys:
+                return [("key", {"text": "+".join(action.keys), **({"repeat": action.repeat} if action.repeat != 1 else {})})]
+            case actions.HoldKey():
+                return [("hold_key", {"text": "+".join(action.keys), "duration": action.duration})]
+            case actions.Wait():
+                return [("wait", {"duration": action.duration if action.duration is not None else DEFAULT_WAIT_SECONDS})]
+            case actions.Screenshot():
+                return [("screenshot", {})]
+            case actions.Zoom():
+                return [("zoom", {"region": list(action.region)})]
+            case actions.CursorPosition():
+                return [("cursor_position", {})]
+
+        return None
+
+    def _native_computer_call_members(self, item: ComputerCallOutputItem) -> list[tuple[str, dict[str, Any]]] | None:
+        members: list[tuple[str, dict[str, Any]]] = []
+        for action in item.actions:
+            converted = self._native_computer_members(action)
+            if converted is None:
+                return None
+            members.extend(converted)
+        return members or None
+
+    @staticmethod
+    def _split_call_ids(call_id: str, count: int) -> list[str]:
+        '''The tool_use ids for a call split into count members: the call id itself when it isn't split.'''
+        return [call_id] if count == 1 else [f"{call_id}_{index}" for index in range(count)]
+
+    def portable_computer_form(
+        self, item: ComputerCallOutputItem, tools: Sequence["Tool"], result: ComputerToolResult | None = None,
+    ) -> PortableComputerForm:
+        '''Native toolset tool_use blocks when the request offers a ComputerUseTool and every action has a
+            toolset member, else a "computer" function call.
+
+            The toolset takes one action per tool_use block, so a batch of actions (OpenAI) becomes one block per
+            action, and only the last block's result holds the screenshot. A batch with a screenshot or zoom
+            action before its last action is sent as a function call, since that action's result needs an image.
+        '''
+        members = self._native_computer_call_members(item)
+        if not self._offers_computer_use(tools) or members is None:
+            return "function"
+        if any(member in _IMAGE_MEMBERS for member, _ in members[:-1]):
+            return "function"
+        return "computer"
+
+    def map_portable_computer_call(self, item: ComputerCallOutputItem, form: PortableComputerForm) -> dict[str, Any]:
+        '''As the base, or one toolset tool_use block per action in one assistant turn. A call split into several
+            blocks gives them the ids "<call id>_0", "<call id>_1", ...; the call's result answers all of them.
+        '''
+        if form != "computer":
+            return super().map_portable_computer_call(item, form)
+
+        members = self._native_computer_call_members(item)
+        if members is None:
+            raise ValueError("This computer call has actions Anthropic can't express; send it in the function form.")
+
+        return {"role": "assistant", "content": [
+            {"type": "tool_use", "id": call_id, "name": member, "toolset_name": COMPUTER_TOOLSET_NAME, "input": tool_input}
+            for call_id, (member, tool_input) in zip(self._split_call_ids(item.call_id, len(members)), members)
+        ]}
+
+    def map_portable_computer_result(
+        self, item: ComputerToolResult, call: ComputerCallOutputItem, form: PortableComputerForm,
+    ) -> Any:
+        '''As the base. For a call split into several blocks, every block but the last is answered "OK", and the
+            last gets the result itself: its screenshot, output and is_error.
+        '''
+        members = self._native_computer_call_members(call) if form == "computer" else None
+        if members is None or len(members) == 1:
+            return super().map_portable_computer_result(item, call, form)
+
+        *earlier, last = self._split_call_ids(call.call_id, len(members))
+        blocks = [
+            {**self._tool_result_block(call_id, [{"type": "text", "text": "OK"}], False, False, {}),
+             "toolset_name": COMPUTER_TOOLSET_NAME}
+            for call_id in earlier
+        ]
+        [last_block] = super().map_portable_computer_result(
+            item.model_copy(update={"call_id": last}), call, form,
+        )["content"]
+        return {"role": "user", "content": [*blocks, last_block]}
+
+    def portable_computer_function_result(self, item: ComputerToolResult) -> Any:
+        '''As the base, with the screenshot as an image block in the tool_result.'''
+        if item.screenshot is None:
+            return super().portable_computer_function_result(item)
+
+        content = [{"type": "text", "text": self._computer_result_text(item)}, self._png_block(item.screenshot)]
+        return FunctionToolResult(call_id=item.call_id, result=content, is_error=item.is_error, cache=item.cache)
+
+    @staticmethod
+    def _png_block(png: bytes) -> dict[str, Any]:
+        return {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode("ascii")},
         }
 
     def _block_param(self, block) -> dict:
@@ -511,14 +682,7 @@ class AnthropicAdapter(Adapter):
         content: list[dict[str, Any]] = []
 
         if item.screenshot is not None:
-            content.append({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": "image/png",
-                    "data": base64.b64encode(item.screenshot).decode("ascii"),
-                },
-            })
+            content.append(self._png_block(item.screenshot))
 
         if item.output or not content:
             content.append({"type": "text", "text": item.output or "OK"})

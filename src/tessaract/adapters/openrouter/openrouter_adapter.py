@@ -1,6 +1,6 @@
 import json
 from collections.abc import Iterator, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
@@ -12,6 +12,7 @@ from ...tools.shell import ContainerEnvironment, ShellTool
 from ...tools.web_search import WebSearchTool
 from ...types.input_types import ComputerToolResult, ShellToolResult
 from ...types.output_types import (
+    ComputerCallOutputItem,
     Annotation,
     AssistantMessage,
     FunctionCallOutputItem,
@@ -57,7 +58,13 @@ from ..adapter import (
     ReasoningParamsProtocol,
     SystemPromptProtocol,
     UserMessageProtocol,
+    PortableComputerForm,
+    PortableShellForm,
+    responses_computer_function_result,
 )
+
+if TYPE_CHECKING:
+    from ...tools import Tool
 
 # OpenRouter stores nothing between requests, so reasoning is only replayed from the history when
 # its encrypted content (or Anthropic's signature) comes back with the response
@@ -157,6 +164,30 @@ class OpenRouterAdapter(Adapter):
 
     def map_output_item(self, item: OutputItem) -> Any:
         return self._native_item(item.raw)
+
+    def portable_shell_form(self, item: ShellCallOutputItem, tools: Sequence["Tool"]) -> PortableShellForm:
+        '''A client-executed shell call from another provider, always as a call to a function named "shell".
+
+            OpenRouter never runs shell commands on the client, so a local ShellTool raises here. A shell call
+            in the history is only text to the model, though: it's sent as a function call, and its
+            ShellToolResult as that function's result, so the conversation can continue.
+        '''
+        return "function"
+
+    def portable_computer_form(
+        self, item: ComputerCallOutputItem, tools: Sequence["Tool"], result: ComputerToolResult | None = None,
+    ) -> PortableComputerForm:
+        '''A computer use call from another provider, always as a call to a function named "computer".
+
+            OpenRouter has no computer use, so a ComputerUseTool raises here. A computer call in the history is
+            only text and images to the model, though: it's sent as a function call, and its ComputerToolResult
+            as that function's result, screenshot included, so the conversation can continue.
+        '''
+        return "function"
+
+    def portable_computer_function_result(self, item: ComputerToolResult) -> Any:
+        '''As the base, with the screenshot as an input_image in the function_call_output.'''
+        return responses_computer_function_result(item, self._computer_result_text(item))
 
     def map_reasoning_params(self, reasoning: ReasoningParamsProtocol | None) -> dict[str, Any] | None:
         if reasoning is None:

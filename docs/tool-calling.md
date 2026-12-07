@@ -394,6 +394,8 @@ The providers batch differently, and the results follow the calls:
 
 Native fields go in `provider_options`, e.g. `ComputerUseTool(provider_options={"configs": {"zoom": {"enabled": False}}})` to withhold Anthropic's zoom action. `ComputerUseTool` doesn't support Anthropic's earlier `computer_20251124` tool, whose calls have a different shape; use a `ProviderTool` for it.
 
+A computer use agent can switch between providers mid-conversation: send the history to the other provider with the same `ComputerUseTool`, and each earlier call and its `ComputerToolResult` are converted, screenshots included. An OpenAI batch is split into Anthropic toolset calls, and an Anthropic action becomes an OpenAI `computer_call` when its result is a screenshot alone; anything a provider can't express natively, and every call sent to Gemini or OpenRouter, becomes a call to a function named `computer`. Coordinates aren't scaled, so keep the same screen size. See [Computer use calls](api-reference.md#computer-use-calls).
+
 ### Shell
 
 ```python

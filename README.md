@@ -38,7 +38,7 @@ More concretely, Tessaract exposes a **canonical model of the LLM ecosystem**: r
 - **Typed output.** Responses contain `AssistantMessage`, `ReasoningOutputItem`, `FunctionCallOutputItem` and `ProviderOutputItem` objects. Function-call arguments are already parsed into a `dict`.
 - **Canonical streaming events.** Text, reasoning and tool-argument deltas are normalized into typed events (`text.delta`, `reasoning_summary.delta`, `response.completed`, …).
 - **Lossless multi-turn history.** Every output item keeps its provider-native `raw` payload, so you can append a response's output straight back into the conversation history. Save a history to JSON with `dump_history` and resume it with `load_history`.
-- **Portable history.** Every output item records the provider that produced it. Send a history to another provider and its messages and function calls are converted, with a `HistoryConversionWarning` saying what changed.
+- **Portable history.** Every output item records the provider that produced it. Send a history to another provider and its messages, function calls, local shell calls and computer use calls are converted, with a `HistoryConversionWarning` saying what changed.
 - **One error type.** A failed request raises a `tessaract.APIError` subclass (`AuthenticationError`, `RateLimitError`, `APIConnectionError`, …) on every provider, with `retryable` and `retry_after`.
 - **Escape hatches everywhere.** `request_options` passes any native request parameter through, `FunctionTool.provider_options` adds native tool fields, and `raw_response` / `raw_event` expose the original SDK objects.
 
@@ -284,7 +284,7 @@ response = client.send(model="or/qwen/qwen3-coder-next", input=history, tools=to
 # HistoryConversionWarning: The input has items from google; they were converted for openrouter. ...
 ```
 
-Messages and function calls are converted to the new provider's format. Reasoning and server tool items stay behind, since only the provider that produced them can read them. To refuse the conversion instead, use `warnings.simplefilter("error", tessaract.HistoryConversionWarning)`. See [History from another provider](https://tessaractai.com/api-reference/#history-from-another-provider).
+Messages, function calls, and the shell and computer use calls your code ran (a local `ShellTool`, a `ComputerUseTool`) are converted to the new provider's format, results included: a shell or computer call becomes the new provider's own call when it has one and the request offers the matching tool, and a call to a function named `shell` or `computer` otherwise, as on Gemini and OpenRouter. A computer call's screenshot goes with it. Reasoning and server tool items, including shell commands a provider ran in its container, stay behind, since only the provider that produced them can read them. To refuse the conversion instead, use `warnings.simplefilter("error", tessaract.HistoryConversionWarning)`. See [History from another provider](https://tessaractai.com/api-reference/#history-from-another-provider).
 
 ---
 

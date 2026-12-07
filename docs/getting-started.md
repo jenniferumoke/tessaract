@@ -396,7 +396,7 @@ response = client.send(model="or/qwen/qwen3-coder-next", input=history)
 # Sent in a portable form: 1 message. See tessaract.HistoryConversionWarning.
 ```
 
-Messages and function calls are rebuilt in the new provider's format, so a switch works even between a function call and its result. Reasoning and server tool items, such as a web search, are left out: they're encrypted or signed for the provider that produced them. Switching back sends the first provider's items natively again.
+Messages, function calls, and the shell and computer use calls your code ran (a local `ShellTool`, a `ComputerUseTool`) are rebuilt in the new provider's format, so a switch works even between a call and its result. A shell or computer call stays one when the new provider has the tool and you pass it in `tools`; otherwise, as on Gemini and OpenRouter, it becomes a call to a function named `shell` or `computer`, screenshots included. Reasoning and server tool items, such as a web search, are left out: they're encrypted or signed for the provider that produced them. Switching back sends the first provider's items natively again.
 
 To refuse the conversion instead, make the warning an error, and the request is never sent:
 

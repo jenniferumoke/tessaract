@@ -52,6 +52,10 @@ class ShellTool(BaseModel):
         code_execution_20250825 tool for a container. On OpenRouter it maps to openrouter:shell for a
         container; a local environment raises UnsupportedToolOptionError, since commands never run on the client.
 
+        A history with local shell calls can move to another provider: each call and its ShellToolResult are sent
+        as that provider's own shell call when it has one and the request offers a local ShellTool, and as a call
+        to a function named "shell" otherwise (always on Gemini and OpenRouter). See Tessaract.send.
+
         cache: add a cache breakpoint to the tool definition. Anthropic only; OpenAI caches automatically.
         provider_options: native tool fields. On OpenAI, the fields of "environment" are merged into
             the environment, e.g. to add skills to a local environment.
