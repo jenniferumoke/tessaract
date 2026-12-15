@@ -151,9 +151,11 @@ def test_memory_limit_is_not_supported(openrouter_client):
     [WebSearchTool(cache=True), ShellTool(environment=ContainerEnvironment(), cache=True)],
     ids=["web_search", "shell"],
 )
-def test_caching_server_tools_is_not_supported_yet(openrouter_client, tool):
-    with pytest.raises(NotImplementedError, match="Prompt caching"):
-        openrouter_client.send(model=MODEL, input="hi", tools=[tool])
+def test_cached_server_tools_are_sent_without_a_breakpoint(openrouter_client, openrouter_api, tool):
+    native = _sent_tool(openrouter_client, openrouter_api, tool)
+
+    assert native["type"].startswith("openrouter:")
+    assert not {"cache_control", "prompt_cache_breakpoint"} & set(native)
 
 
 # responses

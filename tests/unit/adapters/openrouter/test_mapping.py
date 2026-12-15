@@ -216,15 +216,132 @@ def test_client_tool_results_have_no_openrouter_equivalent(openrouter_client, op
     assert openrouter_api.requests == []
 
 
+BREAKPOINT = {"mode": "explicit"}
+
+
 @pytest.mark.parametrize(
-    "kwargs",
+    ("options", "expected"),
     [
-        {"cache": CacheOptions(mode="implicit")},
-        {"input": [UserMessage(content="hi", cache=True)]},
-        {"input": [FunctionToolResult(call_id="call_1", result="ok", cache=True)]},
+        (CacheOptions(), {"cache_control": {"type": "ephemeral"}}),
+        (CacheOptions(mode="implicit", retention="long"), {"cache_control": {"type": "ephemeral", "ttl": "1h"}}),
+        (CacheOptions(retention="short", key="docs"), {"cache_control": {"type": "ephemeral", "ttl": "5m"}, "prompt_cache_key": "docs"}),
+        (CacheOptions(mode="explicit"), {"prompt_cache_options": {"mode": "explicit"}}),
+        (CacheOptions(mode="explicit", retention="long"), {"prompt_cache_options": {"mode": "explicit", "ttl": "12h"}}),
+        (CacheOptions(mode="explicit", retention="short"), {"prompt_cache_options": {"mode": "explicit"}}),
     ],
-    ids=["cache_options", "cached_message", "cached_tool_result"],
+    ids=["default", "implicit_long", "short_with_key", "explicit", "explicit_long", "explicit_short"],
 )
-def test_prompt_caching_is_not_supported_yet(openrouter_client, kwargs):
-    with pytest.raises(NotImplementedError, match="caching"):
-        openrouter_client.send(**{"model": MODEL, "input": "hi", **kwargs})
+def test_cache_options(openrouter_client, openrouter_api, options, expected):
+    openrouter_client.send(model=MODEL, input="hi", cache=options)
+
+    body = openrouter_api.last_body
+    cache_fields = {key: body[key] for key in ("cache_control", "prompt_cache_options", "prompt_cache_key") if key in body}
+    assert cache_fields == expected
+
+
+def test_no_cache_fields_without_cache_options(openrouter_client, openrouter_api):
+    openrouter_client.send(model=MODEL, input="hi")
+
+    body = openrouter_api.last_body
+    assert not {"cache_control", "prompt_cache_options", "prompt_cache_key"} & set(body)
+
+
+def test_typed_cache_options_win_over_request_options(openrouter_client, openrouter_api):
+    request_options = {
+        "cache_control": {"type": "ephemeral", "ttl": "1h"},
+        "prompt_cache_options": {"mode": "explicit", "ttl": "12h"},
+        "prompt_cache_key": "native",
+    }
+
+    openrouter_client.send(model=MODEL, input="hi", cache=CacheOptions(key="typed"), request_options=request_options)
+    body = openrouter_api.last_body
+    assert body["cache_control"] == {"type": "ephemeral"}
+    assert body["prompt_cache_key"] == "typed"
+
+    # mode "explicit" turns automatic caching off, and other native prompt_cache_options fields are kept
+    openrouter_client.send(model=MODEL, input="hi", cache=CacheOptions(mode="explicit"), request_options=request_options)
+    body = openrouter_api.last_body
+    assert "cache_control" not in body
+    assert body["prompt_cache_options"] == {"mode": "explicit", "ttl": "12h"}
+    assert body["prompt_cache_key"] == "native"
+
+
+def test_native_cache_fields_are_sent_without_cache_options(openrouter_client, openrouter_api):
+    openrouter_client.send(
+        model=MODEL, input="hi", request_options={"cache_control": {"type": "ephemeral", "ttl": "1h"}}
+    )
+
+    assert openrouter_api.last_body["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
+def test_cached_messages_get_a_breakpoint_on_the_last_text_part(openrouter_client, openrouter_api):
+    openrouter_client.send(
+        model=MODEL,
+        input=[
+            SystemPrompt(content="Be brief.", cache=True),
+            UserMessage(
+                content=[
+                    {"type": "input_image", "image_url": "https://example.com/a.png", "detail": "auto"},
+                    {"type": "input_text", "text": "What is this?"},
+                ],
+                cache=True,
+            ),
+            UserMessage(content=[{"type": "input_text", "text": "kept", "prompt_cache_breakpoint": {"mode": "explicit", "ttl": "12h"}}], cache=True),
+            UserMessage(content="not cached"),
+        ],
+    )
+
+    assert openrouter_api.last_body["input"] == [
+        {"role": "system", "content": [{"type": "input_text", "text": "Be brief.", "prompt_cache_breakpoint": BREAKPOINT}]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_image", "image_url": "https://example.com/a.png", "detail": "auto"},
+                {"type": "input_text", "text": "What is this?", "prompt_cache_breakpoint": BREAKPOINT},
+            ],
+        },
+        {"role": "user", "content": [{"type": "input_text", "text": "kept", "prompt_cache_breakpoint": {"mode": "explicit", "ttl": "12h"}}]},
+        {"role": "user", "content": "not cached"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("result", "is_error", "expected_text"),
+    [
+        ("19C", False, "19C"),
+        ({"temperature": 19}, False, '{"temperature": 19}'),
+        ("city not found", True, '{"error": "city not found"}'),
+    ],
+    ids=["text", "json", "error"],
+)
+def test_cached_function_tool_results_get_a_breakpoint(openrouter_client, openrouter_api, result, is_error, expected_text):
+    openrouter_client.send(
+        model=MODEL, input=[FunctionToolResult(call_id="call_1", result=result, is_error=is_error, cache=True)]
+    )
+
+    assert openrouter_api.last_body["input"] == [
+        {
+            "type": "function_call_output",
+            "call_id": "call_1",
+            "output": [{"type": "input_text", "text": expected_text, "prompt_cache_breakpoint": BREAKPOINT}],
+        }
+    ]
+
+
+def test_a_breakpoint_on_content_ending_without_text_raises(openrouter_client, openrouter_api):
+    image = {"type": "input_image", "image_url": "https://example.com/a.png", "detail": "auto"}
+
+    with pytest.raises(ValueError, match="input_text"):
+        openrouter_client.send(model=MODEL, input=[UserMessage(content=[image], cache=True)])
+
+    assert openrouter_api.requests == []
+
+
+def test_cached_function_tools_are_sent_without_a_breakpoint(openrouter_client, openrouter_api):
+    cached = FunctionTool(name=WEATHER.name, description=WEATHER.description, input_schema=WEATHER.input_schema, cache=True)
+
+    openrouter_client.send(model=MODEL, input="hi", tools=[cached])
+
+    [tool] = openrouter_api.last_body["tools"]
+    assert tool["name"] == "get_weather"
+    assert not {"cache_control", "prompt_cache_breakpoint"} & set(tool)

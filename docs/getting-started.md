@@ -228,7 +228,7 @@ Canonical parameters (`model`, `input`, `tools`, `reasoning`, `max_tokens`, `ins
 
 ### Prompt caching
 
-OpenAI and Anthropic cache a prompt prefix up to a *breakpoint*, so a later request that starts with the same bytes reads it from the cache instead of processing it again. Tessaract configures this in two places: `cache=CacheOptions(...)` on `send()` for the request, and `cache=True` on an input item or tool to put a breakpoint at the end of it. Gemini caches prompt prefixes automatically and ignores both; pass an explicit cache as `request_options={"cached_content": name}`. OpenRouter doesn't support caching options yet and raises `NotImplementedError`.
+OpenAI and Anthropic cache a prompt prefix up to a *breakpoint*, so a later request that starts with the same bytes reads it from the cache instead of processing it again. Tessaract configures this in two places: `cache=CacheOptions(...)` on `send()` for the request, and `cache=True` on an input item or tool to put a breakpoint at the end of it. Gemini caches prompt prefixes automatically and ignores both; pass an explicit cache as `request_options={"cached_content": name}`. OpenRouter passes both on to the provider it routes to; see [OpenRouter](#openrouter-caching) below.
 
 ```python
 from tessaract import CacheOptions, SystemPrompt
@@ -285,6 +285,21 @@ FunctionTool(name="search", description="...", cache=True)  # Anthropic only
 A breakpoint that's already in the native content (`cache_control` or `prompt_cache_breakpoint`) is kept as it is. Each provider writes at most four breakpoints per request, and on both the automatic breakpoint counts as one of the four. On OpenAI, breakpoints need `gpt-5.6` or later, as described above.
 
 Prefixes shorter than the provider's minimum aren't cached, and there is no error. Cache reads and writes are reported in `response.usage.cached_input_tokens` and `response.usage.cache_write_input_tokens`.
+
+#### OpenRouter caching
+
+OpenRouter forwards caching to the provider it routes to. Most providers it serves (OpenAI, DeepSeek, Grok, Gemini 2.5+ and others) cache automatically; Anthropic models need `CacheOptions` or a `cache=True` breakpoint to cache anything.
+
+| Option | Sent to OpenRouter as |
+| --- | --- |
+| *(any `CacheOptions`)* except `mode="explicit"` | Top-level `cache_control`: automatic caching on Anthropic models (and on Vertex, Bedrock and Azure) |
+| `mode="explicit"` | No top-level `cache_control`, and `prompt_cache_options={"mode": "explicit"}` for OpenAI `gpt-5.6`+ |
+| `retention="short"` / `"long"` | The top-level `cache_control`'s `ttl`, `"5m"` / `"1h"`. With `mode="explicit"`, `"long"` is `prompt_cache_options.ttl="12h"` and `"short"` keeps the default |
+| `key` | `prompt_cache_key`, which OpenRouter also uses to keep requests on the same provider |
+| `cache=True` on a `SystemPrompt`, `UserMessage` or `FunctionToolResult` | `prompt_cache_breakpoint` on the last `input_text` part; OpenRouter converts it to `cache_control` for Anthropic and Gemini |
+| `cache=True` on a tool | Ignored: OpenRouter's Responses API has no breakpoints on tools, and any later breakpoint covers them |
+
+OpenRouter's Responses API only takes a breakpoint on a text part, so `cache=True` on content that ends with an image or a file raises `ValueError`; put it on a later message instead. A breakpoint carries no `ttl` to Anthropic, so a breakpoint written with `retention="long"` and `mode="explicit"` still lives 5 minutes there. Pass a session id in `request_options={"session_id": ...}` to keep a conversation on one provider, so its cache keeps hitting.
 
 #### Native breakpoints
 

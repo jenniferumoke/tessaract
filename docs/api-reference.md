@@ -135,7 +135,7 @@ The OpenRouter SDK takes different arguments from the other SDKs, so the typed f
 | `default_headers`, `default_query` | Set on the `httpx.Client` the provider builds. They can't be combined with your own `client` in `provider_args`. |
 | `app_url`, `app_title` | `http_referer` and `x_open_router_title`, OpenRouter's app attribution headers |
 
-`request_options` are keyword arguments of the SDK's `responses.send()`, such as `provider` (routing preferences), `models` (fallbacks) or `plugins`. `WebSearchTool` and a `ShellTool` with a `ContainerEnvironment` map to OpenRouter's server tools. `ComputerUseTool` and a local `ShellTool` raise `UnsupportedToolOptionError`, since OpenRouter has no native equivalent. The adapter doesn't support prompt caching yet; it raises `NotImplementedError`. `ProviderTool(provider="openrouter", ...)` definitions are sent unchanged.
+`request_options` are keyword arguments of the SDK's `responses.send()`, such as `provider` (routing preferences), `models` (fallbacks) or `plugins`. `WebSearchTool` and a `ShellTool` with a `ContainerEnvironment` map to OpenRouter's server tools. `ComputerUseTool` and a local `ShellTool` raise `UnsupportedToolOptionError`, since OpenRouter has no native equivalent. `CacheOptions` is sent as a top-level `cache_control` (or `prompt_cache_options` with `mode="explicit"`) and `prompt_cache_key`, and `cache=True` on a message or function result as a `prompt_cache_breakpoint` on its last `input_text` part; tool `cache` is ignored. See [OpenRouter caching](getting-started.md#openrouter-caching). `ProviderTool(provider="openrouter", ...)` definitions are sent unchanged.
 
 Responses are `OpenRouterResponse`s. `response.cost` is what OpenRouter charged for the request, when it reports it.
 
@@ -204,7 +204,7 @@ See [Reasoning](reasoning.md).
 | `retention` | `"short" \| "long" \| None` | `None` | Ignored | `ttl`: `"5m"` / `"1h"`, on the automatic breakpoint and on breakpoints without their own `ttl` |
 | `key` | `str \| None` | `None` | `prompt_cache_key` | Ignored |
 
-On Anthropic, passing any `CacheOptions` except `mode="explicit"` sends a top-level `cache_control`, which turns on automatic caching. OpenAI caches automatically, so only `mode` and `key` are sent there, and `mode` only works on `gpt-5.6` and later; OpenAI's lifetime fields differ by model, so set them in `request_options` if you need them. Fields left as `None` are not sent. The typed values take precedence over the same keys in `request_options`. See [Prompt caching](getting-started.md#prompt-caching).
+On Anthropic, passing any `CacheOptions` except `mode="explicit"` sends a top-level `cache_control`, which turns on automatic caching. OpenRouter maps them as described in [OpenRouter caching](getting-started.md#openrouter-caching). OpenAI caches automatically, so only `mode` and `key` are sent there, and `mode` only works on `gpt-5.6` and later; OpenAI's lifetime fields differ by model, so set them in `request_options` if you need them. Fields left as `None` are not sent. The typed values take precedence over the same keys in `request_options`. See [Prompt caching](getting-started.md#prompt-caching).
 
 ### `Request`
 

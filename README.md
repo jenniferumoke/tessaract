@@ -374,6 +374,7 @@ src/tessaract/
 - Synchronous and streaming requests via OpenRouter's Responses API, for any model OpenRouter serves
 - Function tools, web search and a hosted shell
 - Reasoning options, and the request `cost`
+- Prompt caching via `CacheOptions` and `cache=True` breakpoints
 
 **Working today (every provider):**
 
