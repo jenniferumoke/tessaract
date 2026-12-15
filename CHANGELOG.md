@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 - 2026-12-07
+## 0.3.0 - 2026-12-15
 
 Google Gemini and OpenRouter providers (both in preview), one set of error types across providers, and conversation histories you can save, load and move between providers mid-conversation. Provider errors are now raised as Tessaract errors, which breaks code that catches the provider SDKs' exceptions; see below.
 
