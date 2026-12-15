@@ -5,8 +5,9 @@ run with:
         uv run --all-extras pytest -m live tests/integration/test_live_portable_computer_use.py
 
 Each test needs the keys of both its providers and skips without them. The source model is asked to take a
-screenshot; no screen is ever touched: a call holding only screenshot (or wait) actions gets a canned PNG showing a
-random six-digit code, and any other action fails the test. The target then has to read the code from that image.
+screenshot; no screen is ever touched: a call holding only screenshot (or wait) actions gets a canned PNG showing two
+random coloured shapes, and any other action fails the test. The target then has to name them from that image.
+Shapes rather than text, since models misread rendered digits often enough to make the tests flaky.
 
 Models are the other live suites' defaults, overridden with the same variables: TESSARACT_LIVE_ANTHROPIC_MODEL,
 TESSARACT_LIVE_OPENAI_MODEL, TESSARACT_LIVE_GOOGLE_MODEL, TESSARACT_LIVE_OPENROUTER_OPENAI_MODEL and
@@ -14,7 +15,8 @@ TESSARACT_LIVE_OPENROUTER_ANTHROPIC_MODEL. The OpenAI and Anthropic models must 
 """
 
 import os
-import secrets
+import random
+import re
 import struct
 import zlib
 from collections.abc import Callable, Iterator
@@ -43,48 +45,48 @@ MODELS = {
 }
 
 QUESTION = (
-    "Take a screenshot of the screen. It shows a six-digit code in large black digits; tell me exactly what it is."
+    "Take a screenshot of the screen. It shows two coloured shapes; name the colour and shape of each, left to right."
 )
 INSTRUCTIONS = (
     "Take at most one screenshot and do nothing else on the computer. If a screenshot is already in the "
-    "conversation, answer from it without using the computer. Answer in one short sentence."
+    "conversation, answer from it without using the computer. Answer like: green square, black circle."
 )
 # actions that only look at the screen; the canned screenshot answers them, and anything else fails the test
 SAFE_ACTIONS = {"screenshot", "wait"}
 MAX_TOKENS = 2048
 
-# 5x7 bitmaps of the digits, one string per row, "#" for a set pixel
-DIGITS = {
-    "0": (" ### ", "#   #", "#  ##", "# # #", "##  #", "#   #", " ### "),
-    "1": ("  #  ", " ##  ", "  #  ", "  #  ", "  #  ", "  #  ", " ### "),
-    "2": (" ### ", "#   #", "    #", "   # ", "  #  ", " #   ", "#####"),
-    "3": ("#####", "   # ", "  #  ", "   # ", "    #", "#   #", " ### "),
-    "4": ("   # ", "  ## ", " # # ", "#  # ", "#####", "   # ", "   # "),
-    "5": ("#####", "#    ", "#### ", "    #", "    #", "#   #", " ### "),
-    "6": ("  ## ", " #   ", "#    ", "#### ", "#   #", "#   #", " ### "),
-    "7": ("#####", "    #", "   # ", "  #  ", " #   ", " #   ", " #   "),
-    "8": (" ### ", "#   #", "#   #", " ### ", "#   #", "#   #", " ### "),
-    "9": (" ### ", "#   #", "#   #", " ####", "    #", "   # ", " ##  "),
+# the colours and shapes a screenshot can show; each screenshot has two, of different colours and shapes
+COLOURS = {
+    "red": (220, 30, 30), "green": (20, 150, 50), "blue": (30, 70, 220), "yellow": (245, 200, 0), "black": (0, 0, 0),
 }
-SCALE = 16  # screen pixels per bitmap pixel
+SHAPES = ("circle", "square", "triangle")
+CELL, RADIUS = 320, 110  # each shape is centred in a CELL x CELL square
+
+Figures = list[tuple[str, str]]  # (colour, shape), left to right
 
 
-def _png(code: str) -> bytes:
-    '''A grayscale PNG of code in large black digits on white, built with the standard library alone.'''
-    margin, gap = 2, 1  # in bitmap pixels
-    width = (margin * 2 + len(code) * 5 + (len(code) - 1) * gap) * SCALE
-    height = (margin * 2 + 7) * SCALE
+def _inside(shape: str, dx: int, dy: int) -> bool:
+    '''Whether the point (dx, dy) from the shape's centre is inside it.'''
+    if shape == "circle":
+        return dx * dx + dy * dy <= RADIUS * RADIUS
+    if shape == "square":
+        return max(abs(dx), abs(dy)) <= RADIUS * 0.85
+    # a triangle pointing up, its half-width growing from 0 at the top to RADIUS at the bottom
+    return -RADIUS <= dy <= RADIUS and abs(dx) <= (dy + RADIUS) / 2
+
+
+def _png(figures: Figures) -> bytes:
+    '''An RGB PNG of the figures side by side on white, built with the standard library alone.'''
+    width, height = CELL * len(figures), CELL
 
     rows = []
     for y in range(height):
-        by = y // SCALE - margin
-        row = bytearray(b"\xff" * width)
-        if 0 <= by < 7:
-            for i, digit in enumerate(code):
-                for bx, pixel in enumerate(DIGITS[digit][by]):
-                    if pixel == "#":
-                        left = (margin + i * (5 + gap) + bx) * SCALE
-                        row[left:left + SCALE] = b"\x00" * SCALE
+        row = bytearray(b"\xff" * (width * 3))
+        for i, (colour, shape) in enumerate(figures):
+            centre_x = i * CELL + CELL // 2
+            for x in range(i * CELL, (i + 1) * CELL):
+                if _inside(shape, x - centre_x, y - CELL // 2):
+                    row[x * 3:x * 3 + 3] = bytes(COLOURS[colour])
         rows.append(b"\x00" + bytes(row))  # filter type 0 per row
 
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -92,10 +94,22 @@ def _png(code: str) -> bytes:
 
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(b"".join(rows)))
         + chunk(b"IEND", b"")
     )
+
+
+def _figures() -> Figures:
+    '''Two figures of different colours and shapes, at random: 60 possible screenshots.'''
+    return list(zip(random.sample(list(COLOURS), 2), random.sample(SHAPES, 2)))
+
+
+def _names(answer: str, figures: Figures) -> bool:
+    '''Whether the answer names each figure ("red circle", "**Red** circle", ...), in order, left to right.'''
+    text = answer.lower()
+    found = [re.search(rf"\b{colour}\W+{shape}", text) for colour, shape in figures]
+    return all(found) and [match.start() for match in found] == sorted(match.start() for match in found)
 
 
 def _anthropic() -> tuple[Tessaract, Callable[[], None]]:
@@ -160,18 +174,35 @@ def clients() -> Iterator[Callable[[str], Tessaract]]:
 
 
 def test_canned_screenshot_is_a_valid_png():
-    '''Runs without keys: the PNG decodes to the expected size, so a live failure isn't a broken image.'''
-    png = _png("012345")
+    '''Runs without keys: the PNG decodes to the expected size and colours, so a live failure isn't a broken image.'''
+    png = _png([("red", "circle"), ("blue", "triangle")])
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
     width, height = struct.unpack(">II", png[16:24])
-    assert (width, height) == ((4 + 6 * 5 + 5) * SCALE, (4 + 7) * SCALE)
+    assert (width, height) == (2 * CELL, CELL)
     idat_length = struct.unpack(">I", png[33:37])[0]
     pixels = zlib.decompress(png[41:41 + idat_length])
-    assert len(pixels) == height * (width + 1)
-    assert b"\x00" * SCALE in pixels and b"\xff" * SCALE in pixels
+    assert len(pixels) == height * (width * 3 + 1)
+
+    def pixel(x: int, y: int) -> tuple[int, ...]:
+        start = y * (width * 3 + 1) + 1 + x * 3
+        return tuple(pixels[start:start + 3])
+
+    assert pixel(CELL // 2, CELL // 2) == COLOURS["red"]  # the circle's centre
+    assert pixel(CELL + CELL // 2, CELL // 2 + RADIUS - 5) == COLOURS["blue"]  # near the triangle's base
+    assert pixel(CELL + CELL // 2 + RADIUS - 5, CELL // 2 - RADIUS + 5) == (255, 255, 255)  # beside its tip
+    assert pixel(0, 0) == (255, 255, 255)
 
 
-def _computer_history(client: Tessaract, source: str, code: str) -> tuple[list[InputItem], int]:
+def test_answers_are_matched_to_the_figures():
+    figures = [("red", "circle"), ("blue", "triangle")]
+    assert _names("Red circle, blue triangle.", figures)
+    assert _names("A **red** circle on the left and a blue triangle on the right", figures)
+    assert not _names("blue triangle, red circle", figures)
+    assert not _names("red circle, green triangle", figures)
+    assert not _names("I can't see a screenshot.", figures)
+
+
+def _computer_history(client: Tessaract, source: str, figures: Figures) -> tuple[list[InputItem], int]:
     '''Asks the source model for a screenshot, and answers its computer calls with the canned PNG, without running
         anything. Returns the history, ending with the results, and how many computer calls it holds.
     '''
@@ -188,7 +219,7 @@ def _computer_history(client: Tessaract, source: str, code: str) -> tuple[list[I
         assert actions and set(actions) <= SAFE_ACTIONS, f"refusing to answer unexpected actions: {actions}"
 
     history.extend(response.output)
-    history.extend(ComputerToolResult(call_id=call.call_id, screenshot=_png(code)) for call in calls)
+    history.extend(ComputerToolResult(call_id=call.call_id, screenshot=_png(figures)) for call in calls)
     return history, len(calls)
 
 
@@ -207,10 +238,6 @@ def _continue(client: Tessaract, target: str, history: list[InputItem], calls: i
     return response.output_text
 
 
-def _code() -> str:
-    return f"{secrets.randbelow(900_000) + 100_000}"
-
-
 @pytest.mark.parametrize("offer_computer", [True, False], ids=["native-computer", "function-form"])
 @pytest.mark.parametrize("source, target", [("openai", "anthropic"), ("anthropic", "openai")])
 def test_computer_call_continues_on_openai_and_anthropic(clients, source, target, offer_computer):
@@ -219,11 +246,12 @@ def test_computer_call_continues_on_openai_and_anthropic(clients, source, target
         with the screenshot as an image in its result.
     '''
     source_client, target_client = clients(source), clients(target)
-    code = _code()
+    figures = _figures()
 
-    history, calls = _computer_history(source_client, source, code)
+    history, calls = _computer_history(source_client, source, figures)
 
-    assert code in _continue(target_client, target, history, calls, offer_computer=offer_computer)
+    answer = _continue(target_client, target, history, calls, offer_computer=offer_computer)
+    assert _names(answer, figures), f"expected {figures} named left to right, got {answer!r}"
 
 
 @pytest.mark.parametrize("target", ["google", "openrouter-openai", "openrouter-anthropic"])
@@ -234,8 +262,9 @@ def test_computer_call_continues_as_a_function_call(clients, source, target):
     '''
     source_client = clients(source)
     target_client = clients(target.split("-")[0])
-    code = _code()
+    figures = _figures()
 
-    history, calls = _computer_history(source_client, source, code)
+    history, calls = _computer_history(source_client, source, figures)
 
-    assert code in _continue(target_client, target, history, calls, offer_computer=False)
+    answer = _continue(target_client, target, history, calls, offer_computer=False)
+    assert _names(answer, figures), f"expected {figures} named left to right, got {answer!r}"
