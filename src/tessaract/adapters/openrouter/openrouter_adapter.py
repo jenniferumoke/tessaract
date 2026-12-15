@@ -100,7 +100,11 @@ class OpenRouterAdapter(Adapter):
         instead of being imitated: its shell tool never runs on the client, and the SDK can't send a
         computer call's result back. ProviderTool definitions are sent unchanged.
 
-        Not supported yet: prompt caching.
+        Prompt caching: CacheOptions maps to the top-level cache_control (automatic caching, which
+        OpenRouter applies on Anthropic, Vertex, Bedrock and Azure), prompt_cache_options (explicit mode,
+        OpenAI gpt-5.6 and later) and prompt_cache_key. cache=True on a message or function result marks
+        its last input_text part with a prompt_cache_breakpoint, which OpenRouter converts to cache_control
+        for providers that use it. Most other providers cache automatically and ignore these fields.
 
         The SDK validates every request against its own models: native fields it doesn't model are
         dropped, and an output item type it doesn't know comes back as a ProviderOutputItem but can't
@@ -111,9 +115,6 @@ class OpenRouterAdapter(Adapter):
     def __init__(self, provider: OpenRouterProvider):
         super().__init__(provider)
         self._client = provider.client
-
-    def _not_supported_yet(self, feature: str) -> NotImplementedError:
-        return NotImplementedError(f"{feature} isn't supported by the OpenRouter adapter yet.")
 
     def _no_computer_use(self) -> UnsupportedToolOptionError:
         return UnsupportedToolOptionError(
@@ -128,10 +129,33 @@ class OpenRouterAdapter(Adapter):
         )
 
     def map_input_message(self, item: UserMessageProtocol | SystemPromptProtocol):
-        if item.cache:
-            raise self._not_supported_yet("Prompt caching (cache=True)")
+        return {
+            "role": item.role,
+            "content": self._mark_last_part(item.content) if item.cache else item.content
+        }
 
-        return {"role": item.role, "content": item.content}
+    def _mark_last_part(self, content) -> list:
+        '''Adds an explicit prompt_cache_breakpoint to the last content part. One it already has is kept.
+
+            The Responses API takes block-level breakpoints only as prompt_cache_breakpoint, and the SDK
+            only keeps it on input_text parts; OpenRouter converts it to cache_control for Anthropic and
+            Gemini models. A breakpoint carries no ttl to those providers, so CacheOptions.retention only
+            reaches them through automatic caching.
+        '''
+        parts = [{"type": "input_text", "text": content}] if isinstance(content, str) else list(content)
+
+        if not parts or "prompt_cache_breakpoint" in parts[-1]:
+            return parts
+
+        if parts[-1].get("type") != "input_text":
+            # the SDK would drop the breakpoint from any other part without a word
+            raise ValueError(
+                "OpenRouter only takes a cache breakpoint on text: cache=True needs content that ends with "
+                f"an input_text part, not {parts[-1].get('type')!r}. Add a text part after it, or set "
+                "cache=True on a later message."
+            )
+
+        return [*parts[:-1], {**parts[-1], "prompt_cache_breakpoint": {"mode": "explicit"}}]
 
     def _native_item(self, raw: Any) -> Any:
         '''The SDK only accepts plain dicts as input, so output items are dumped before they are replayed.'''
@@ -234,10 +258,35 @@ class OpenRouterAdapter(Adapter):
         return {**(reasoning.native_options or {}), **native_reasoning}
 
     def map_cache_params(self, cache: CacheParamsProtocol | None) -> dict[str, Any]:
+        '''Maps CacheOptions to OpenRouter's request-level cache fields.
+
+            mode "implicit" (or None) sends a top-level cache_control, which turns on automatic caching on
+            the providers that need it (Anthropic, Vertex, Bedrock, Azure), with retention as its "5m"
+            ("short") or "1h" ("long") ttl. mode "explicit" leaves it out and sends prompt_cache_options
+            {"mode": "explicit"}, so OpenAI gpt-5.6 and later only cache at cache=True breakpoints; there,
+            retention "long" is sent as its "12h" ttl, and "short" keeps the default.
+            key is sent as prompt_cache_key, which OpenRouter also uses as its sticky routing key.
+        '''
         if cache is None:
             return {}
 
-        raise self._not_supported_yet("Prompt caching (CacheOptions)")
+        native_cache: dict[str, Any] = {}
+
+        if cache.mode == "explicit":
+            prompt_cache_options: dict[str, Any] = {"mode": "explicit"}
+            if cache.retention == "long":
+                prompt_cache_options["ttl"] = "12h"
+            native_cache["prompt_cache_options"] = prompt_cache_options
+        else:
+            cache_control: dict[str, Any] = {"type": "ephemeral"}
+            if cache.retention is not None:
+                cache_control["ttl"] = "1h" if cache.retention == "long" else "5m"
+            native_cache["cache_control"] = cache_control
+
+        if cache.key is not None:
+            native_cache["prompt_cache_key"] = cache.key
+
+        return native_cache
 
     def _native_property(self, prop: Property) -> dict:
         native: dict[str, object] = {"type": prop.type}
@@ -281,9 +330,8 @@ class OpenRouterAdapter(Adapter):
         native_tools = []
 
         for tool in tools:
-            if tool.cache:
-                raise self._not_supported_yet("Prompt caching (cache=True)")
-
+            # tool.cache is ignored: Responses tool definitions take no breakpoint. Tools come first in the
+            # prompt, so a breakpoint on any message, or automatic caching, caches them too.
             native_tool: dict[str, object] = {
                 "type": "function",
                 "name": tool.name,
@@ -301,9 +349,7 @@ class OpenRouterAdapter(Adapter):
         return native_tools
 
     def map_web_search_tool(self, tool: WebSearchTool) -> dict[str, Any]:
-        if tool.cache:
-            raise self._not_supported_yet("Prompt caching (cache=True)")
-
+        # tool.cache is ignored, as on function tools
         if "type" in tool.provider_options:
             raise UnsupportedToolOptionError(
                 "OpenRouter web search has no native tool versions to pin. Remove \"type\", or send "
@@ -360,9 +406,7 @@ class OpenRouterAdapter(Adapter):
         if tool.environment == "local":
             raise self._no_local_shell()
 
-        if tool.cache:
-            raise self._not_supported_yet("Prompt caching (cache=True)")
-
+        # tool.cache is ignored, as on function tools
         # native fields such as engine are kept; the typed environment wins
         parameters = dict(tool.provider_options)
         parameters["environment"] = {
@@ -387,9 +431,6 @@ class OpenRouterAdapter(Adapter):
         )
 
     def map_tool_result(self, item: FunctionToolResultProtocol):
-        if item.cache:
-            raise self._not_supported_yet("Prompt caching (cache=True)")
-
         # function_call_output has no error flag, so errors are marked in the output itself
         if item.is_error:
             output = json.dumps({"error": item.result}, default=str)
@@ -399,6 +440,9 @@ class OpenRouterAdapter(Adapter):
 
         else:
             output = json.dumps(item.result, default=str)
+
+        if item.cache:
+            output = self._mark_last_part(output)
 
         return {
             **self._extra_fields(item.provider_options, {"type", "call_id", "output"}),
@@ -641,9 +685,6 @@ class OpenRouterAdapter(Adapter):
         )
 
     def _build_request_kwargs(self, request: Request) -> dict[str, Any]:
-        if request.cache is not None:
-            self.map_cache_params(request.cache)
-
         provider_options = dict(request.provider_options or {})
 
         # replayed reasoning needs its encrypted content, so it is always asked for
@@ -670,6 +711,21 @@ class OpenRouterAdapter(Adapter):
 
         if request.instructions is not None:
             canonical_params["instructions"] = request.instructions
+
+        if request.cache is not None:
+            cache_params = self.map_cache_params(request.cache)
+
+            # typed cache options decide automatic caching, also when mode "explicit" turns it off
+            provider_options.pop("cache_control", None)
+
+            if "prompt_cache_options" in cache_params:
+                # keep other native prompt_cache_options fields; the typed ones win
+                cache_params["prompt_cache_options"] = {
+                    **(provider_options.get("prompt_cache_options") or {}),
+                    **cache_params["prompt_cache_options"],
+                }
+
+            canonical_params.update(cache_params)
 
         # request_options are keyword arguments of responses.send(), e.g. provider, models or plugins
         return {**provider_options, **canonical_params}

@@ -276,7 +276,7 @@ class Tessaract:
                 instructions: system instructions for this request. Sent to OpenAI as the native
                     instructions parameter, and to Anthropic as the first block of system.
                 cache: canonical prompt caching options. Sent to Anthropic as top-level cache_control
-                    (automatic caching), and to OpenAI as prompt_cache_key.
+                    (automatic caching), to OpenAI as prompt_cache_key, and to OpenRouter as both.
 
             History from another provider:
                 Every output item records the provider that produced it (item.provider). When the input holds

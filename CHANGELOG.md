@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 - 2026-12-15
+
+Prompt caching on OpenRouter.
+
+### Added
+
+- Prompt caching on OpenRouter, which used to raise `NotImplementedError`:
+  - `CacheOptions` is sent as a top-level `cache_control`, which turns on automatic caching on Anthropic models (and on Vertex, Bedrock and Azure), with `retention` as its `"5m"` / `"1h"` `ttl`. `mode="explicit"` leaves it out and sends `prompt_cache_options={"mode": "explicit"}` (OpenAI `gpt-5.6`+, with `retention="long"` as its `"12h"` `ttl`). `key` is sent as `prompt_cache_key`. Typed values win over the same keys in `request_options`.
+  - `cache=True` on a `SystemPrompt`, `UserMessage` or `FunctionToolResult` puts a `prompt_cache_breakpoint` on its last `input_text` part, which OpenRouter converts to `cache_control` for Anthropic and Gemini models. Content that ends in an image or a file raises `ValueError`, since OpenRouter's Responses API only takes a breakpoint on text.
+  - `cache=True` on a `FunctionTool`, `WebSearchTool` or `ShellTool` is ignored, as on OpenAI: Responses tool definitions take no breakpoint, and any later breakpoint covers them.
+
 ## 0.3.0 - 2026-12-15
 
 Google Gemini and OpenRouter providers (both in preview), one set of error types across providers, and conversation histories you can save, load and move between providers mid-conversation. Provider errors are now raised as Tessaract errors, which breaks code that catches the provider SDKs' exceptions; see below.

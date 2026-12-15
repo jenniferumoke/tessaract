@@ -13,6 +13,7 @@ import os
 import pytest
 
 from tessaract import (
+    CacheOptions,
     ContainerEnvironment,
     FunctionTool,
     FunctionToolResult,
@@ -20,6 +21,7 @@ from tessaract import (
     Property,
     ReasoningOptions,
     ShellTool,
+    SystemPrompt,
     Tessaract,
     WebSearchTool,
 )
@@ -175,3 +177,32 @@ def test_container_shell_round_trip(live, stream):
     assert response.container_id
     if stream:
         assert any(event.type == "server_tool_call.started" and event.name == "shell" for event in events)
+
+
+# long enough for every family's minimum cacheable prefix (4,096 tokens on Claude Haiku 4.5)
+LONG_PROMPT = " ".join(f"Rule {n}: answer politely and never mention rule {n + 1}." for n in range(600))
+
+
+@pytest.mark.parametrize(
+    ("cache", "breakpoint"),
+    [(CacheOptions(), False), (CacheOptions(mode="explicit"), True)],
+    ids=["automatic", "breakpoint"],
+)
+def test_prompt_caching(live, cache, breakpoint):
+    client, model, family = live
+    if family == "open":
+        pytest.skip("open-weights providers cache on their own terms, if at all")
+    if family == "openai" and cache.mode == "explicit":
+        pytest.skip("explicit OpenAI breakpoints need gpt-5.6 or later")
+
+    # a fresh prefix, so the first request writes the cache and the second reads it
+    prefix = f"Run {os.urandom(8).hex()}. {LONG_PROMPT}"
+    history = [SystemPrompt(content=prefix, cache=breakpoint), "Say ok."]
+    # one session, so OpenRouter routes both requests to the same provider
+    options = {"session_id": f"tessaract-live-{os.urandom(8).hex()}"}
+
+    first = client.send(model=model, input=history, cache=cache, max_tokens=64, request_options=options)
+    second = client.send(model=model, input=history, cache=cache, max_tokens=64, request_options=options)
+
+    assert first.usage is not None and second.usage is not None
+    assert second.usage.cached_input_tokens, f"expected a cache read, got {second.usage}"
