@@ -1,3 +1,5 @@
+from importlib.metadata import PackageNotFoundError, version as _package_version
+
 from .adapters.anthropic.anthropic_adapter import DEFAULT_ANTHROPIC_MAX_TOKENS
 from .client import Tessaract
 from .providers.anthropic_provider import AnthropicProvider
@@ -94,6 +96,13 @@ __all__ = [
     "UserLocation",
     "UserMessage",
     "WebSearchTool",
+    "__version__",
     "dump_history",
     "load_history",
 ]
+
+try:
+    __version__ = _package_version("tessaract")
+except PackageNotFoundError:  # running from a source tree that was never installed
+    __version__ = "0+unknown"
+

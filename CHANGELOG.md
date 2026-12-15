@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2 - 2026-12-15
+
+### Added
+
+- `tessaract.__version__`, the installed package's version.
+
 ## 0.3.1 - 2026-12-15
 
 Prompt caching on OpenRouter.
